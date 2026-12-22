@@ -1,0 +1,24 @@
+    <h3>SD partitions</h3>
+    <p>Check the Nano card and save its original partition table on the S3. This leaves the card unchanged.</p>
+    <button id="sdInspect" type="button">Inspect and back up</button>
+    <pre id="sdLayout"></pre>
+    <a id="sdBackup" download="original-mbr.bin" hidden>Download verified backup (512 bytes)</a>
+    <script>
+    document.getElementById('sdInspect').onclick=async function(){
+      const view=$('sdLayout'), link=$('sdBackup');
+      if(link.href) URL.revokeObjectURL(link.href);
+      link.hidden=true;
+      this.disabled=true;
+      view.textContent='Checking card…';
+      try {
+        const data=await (await apiFetch('/api/partition',{method:'POST'})).json();
+        view.textContent=data.ok?data.rows.join('\n'):data.msg;
+        if(data.ok && /^[0-9a-f]{1024}$/.test(data.backup)){
+          const bytes=Uint8Array.from(data.backup.match(/../g),x=>parseInt(x,16));
+          link.href=URL.createObjectURL(new Blob([bytes],{type:'application/octet-stream'}));
+          link.hidden=false;
+        }
+      } catch { view.textContent='Could not check the card.'; }
+      finally { this.disabled=false; }
+    };
+    </script>

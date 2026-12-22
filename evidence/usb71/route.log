@@ -1,0 +1,6 @@
+PASS four lanes, minimum recovery slack 0.894 ns
+PASS four lanes, minimum removal slack 0.289 ns
+PASS zero reported setup and hold violations
+PASS DQ0..31 -> IODELAY -> IDDR -> matching DFI bits. Default Q1, optional Q0.
+PASS routed 32 IDDR and 32 IODELAY
+PASS 35 block RAMs, no independent in-block masks, four lanes each in SRAM and L1, 32 external stage B DFFEs

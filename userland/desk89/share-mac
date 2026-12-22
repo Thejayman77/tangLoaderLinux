@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/../.."
+exec .work/ssh/host/bin/python -B -u userland/desk89/host.py

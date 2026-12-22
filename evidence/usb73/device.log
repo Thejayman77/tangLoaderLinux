@@ -1,0 +1,13 @@
+before {'usb_read': [4, 101938, 66066, 28245, 7627, 3]}
+after {'storage_faults': 2, 'first_fault': 'op=12 stage=data naks=108 elapsed_ms=83 at=0 rc=4 pid=00 n=0 tog=0 tries=110 response', 'last_fault': 'op=12 stage=data naks=60 elapsed_ms=52 at=0 rc=4 pid=00 n=0 tog=0 tries=62 response', 'usb_read': [0, 0, 0, 0, 0, 0]}
+linux-usb73p {'storage_faults': 1, 'first_fault': 'op=12 stage=IN-deadline naks=123 elapsed_ms=1205 at=0 rc=2 pid=5a n=0 tog=0 tries=122 issue', 'last_fault': 'op=12 stage=IN-deadline naks=123 elapsed_ms=1205 at=0 rc=2 pid=5a n=0 tog=0 tries=122 issue', 'sample': 1, 'usb_read': [0, 0, 0, 0, 0, 0]}
+fresh-linux {'storage_faults': 1, 'first_fault': 'op=28 stage=data naks=4 elapsed_ms=33 at=0 rc=4 pid=00 n=0 tog=1 tries=7 response', 'usb_read': [0, 0, 0, 0, 0, 0]}
+fresh-menu {'storage_faults': 1, 'first_fault': 'op=28 stage=data naks=0 elapsed_ms=40 at=320 rc=4 pid=00 n=0 tog=1 tries=3 response', 'sample': 6, 'usb_read': [0, 0, 0, 0, 0, 0]}
+port 1: USB storage (read only) removed
+port 1: device 0781:5597 class 00 at address 2
+product:  SanDisk 3.2Gen1
+USB storage op=28 stage=data naks=0 elapsed_ms=40 at=320 rc=4 pid=00 n=0 tog=1 tries=3 response
+port 1: USB storage (read only) lost (port disabled): setting it up again
+port 1: device 0781:5597 class 00 at address 2
+product:  SanDisk 3.2Gen1
+

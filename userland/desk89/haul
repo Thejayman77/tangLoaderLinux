@@ -1,0 +1,82 @@
+#!/usr/tl59/lua
+-- Starhaul. Prices shown for the destination are guaranteed for the next jump.
+local ports={"Kite","Brine","Ember","Moss"}
+local goods={"Water","Copper","Spice","Chips"}
+local base={{16,31,44,9},{5,28,39,36},{20,8,34,42},{22,30,12,38}}
+local C,Y,G,R="\27[96m","\27[93m","\27[92m","\27[0m"
+local cash,loc,day,hold,price,msg,over
+local function prices()
+    price={}
+    for p=1,4 do
+        price[p]={}
+        for i=1,4 do price[p][i]=base[p][i]+math.random(-3,4) end
+    end
+end
+local function reset()
+    cash,loc,day,hold,over=120,1,0,{0,0,0,0},false
+    prices();msg="Start at Kite. Buy cheap, check the route board, then jump."
+end
+local function load()return hold[1]+hold[2]+hold[3]+hold[4] end
+local function fee(p)return 5+math.abs(p-loc)*4 end
+local function draw()
+    io.write("\27[H\27[2J\n   ",C,"S T A R H A U L",R,"   /   ",Y,ports[loc],R,
+        "       Jumps ",day,"/12       Hold ",load(),"/10       Credits ",G,cash,R,"\n\n")
+    print("   Earn 2400 credits by the end of jump 12. The last port buys your cargo automatically.\n")
+    print("       PORT         FARE          1 Water      2 Copper       3 Spice       4 Chips")
+    print("   --------------------------------------------------------------------------------")
+    for p=1,4 do
+        io.write(p==loc and Y or R,("    %d  %-11s  %5s"):format(p,ports[p],p==loc and "HERE" or fee(p)))
+        for i=1,4 do io.write(("%14d"):format(price[p][i])) end
+        print(R)
+    end
+    io.write("\n   ",C,"IN YOUR HOLD          ",R)
+    for i=1,4 do io.write(("%14d"):format(hold[i])) end
+    print("\n\n   Prices at your destination hold for one jump. The other ports change after arrival.")
+    print("   Keep enough credits for the fare. Buy and sell at the same price here.\n")
+    print("   "..Y..msg..R.."\n")
+    print("   b 4 2   Buy two chips       s 4 2   Sell two chips       s   Sell all")
+    print("   j 2     Jump to Brine       r       Restart              q   Quit")
+    io.write("\n   ",C,"Captain > ",R);io.flush()
+end
+local function unload()
+    for i=1,4 do cash=cash+price[loc][i]*hold[i];hold[i]=0 end
+end
+local function command(cmd)
+    local op,n,k=cmd:match("^([bsj])%s*([1-4])%s*(%d*)$")
+    if cmd=="r" then reset();return end
+    if over then return end
+    if cmd=="s" then unload();msg="All cargo sold.";return end
+    if not op then msg="Try b 4 2 to buy two chips, or j 2 to fly to Brine.";return end
+    n=tonumber(n)
+    if op=="j" then
+        if k~="" or n==loc then msg="Pick a different port. Example: j 3";return end
+        if cash<fee(n) then msg="Short on fare. Sell part of your cargo.";return end
+        cash=cash-fee(n);loc=n;day=day+1
+        local locked=price[n];prices();price[n]=locked
+        msg="Docked at "..ports[loc]..". Type s to sell the hold."
+        if day==12 then
+            unload();over=true
+            msg=(cash>=2400 and "Contract fulfilled!" or "Contract missed.").." Final balance "..cash..". Press r for another run."
+        elseif cash<9 and load()==0 then over=true;msg="Stranded with an empty hold. Press r to restart." end
+        return
+    end
+    k=k=="" and 1 or tonumber(k)
+    if k<1 or k>10 then msg="Choose 1 to 10 units.";return end
+    local amount=k*price[loc][n]
+    if op=="b" then
+        if load()+k>10 then msg="Insufficient cargo space.";return end
+        if cash<amount then msg="Insufficient credits.";return end
+        cash=cash-amount;hold[n]=hold[n]+k
+    else
+        if hold[n]<k then msg="You don't have that many.";return end
+        cash=cash+amount;hold[n]=hold[n]-k
+    end
+    msg=(op=="b" and "Bought " or "Sold ")..k.." "..goods[n].." for "..amount.." credits."
+end
+math.randomseed()
+reset()
+while true do
+    draw()
+    local cmd=io.read("l");if not cmd or cmd:lower()=="q" then break end
+    command(cmd:lower())
+end

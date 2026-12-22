@@ -1,0 +1,3 @@
+#!/bin/sh
+# Dropbear ships the classic SCP protocol. Modern OpenSSH defaults to SFTP.
+exec /usr/bin/scp -O -F "$HOME/.local/share/lil-linux/unit1/config" "$@"

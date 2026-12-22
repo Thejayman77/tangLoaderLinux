@@ -1,0 +1,389 @@
+diff --git a/main/cardfs.c b/main/cardfs.c
+index 365137c..403de82 100644
+--- a/main/cardfs.c
++++ b/main/cardfs.c
+@@ -77,7 +77,7 @@ int card_check(void)
+ /* Session + shell check + card init. */
+ #include "osd.h"
+ #include "native.inc"
+-#include "linux_identity.h"
++#include "linux_setup.h"
+ #include "check_file.inc"
+ #include "extent_trial.inc"
+ static const char *trial_file(struct extent *e, FATFS *fs, const char *vol)
+@@ -1175,7 +1175,40 @@ static bool launch_zip(const char *path, uint32_t status_ok_mask, char *msg, siz
+
+ /* path "" launches the core with no file: only for a core with system ROMs
+  * (the length is then 0). */
+-bool card_launch(const char *path, uint32_t status_ok_mask, char *msg, size_t n)
++static bool blank_header(const struct extent *e)
++{
++    static uint8_t sector[512];
++    for(unsigned i=0;i<8;i++)
++        if(!sd_native_read(e->base+i,sector) || !setup_blank(sector)) return false;
++    return true;
++}
++
++bool card_setup_preview(uint8_t cid[16],char *msg,size_t n)
++{
++    struct extent e={0};
++    if(!begin(msg,n))return false;
++    uint32_t st;
++    bool ok=setup_new() && !lease_dirty() && shell_cmd(SH_STATUS,0,&st) && st>>24==1 &&
++        sd_extent_identity(e.cid) && native_begin(&e,s_sd.sectors) &&
++        blank_header(&e) && native_confirm(&e);
++    if(ok)memcpy(cid,e.cid,16);
++    else snprintf(msg,n," Need unused 16 GiB Linux partition in slot 3");
++    end();
++    return ok;
++}
++
++static bool launch_file(const char *path,uint32_t status_ok_mask,char *msg,size_t n,
++                        const uint8_t *approved);
++bool card_launch(const char *path,uint32_t mask,char *msg,size_t n)
++{
++    return launch_file(path,mask,msg,n,NULL);
++}
++bool card_setup_install(const uint8_t cid[16],char *msg,size_t n)
++{
++    return cid && launch_file(TL_INSTALL,1,msg,n,cid);
++}
++static bool launch_file(const char *path,uint32_t status_ok_mask,char *msg,size_t n,
++                        const uint8_t *approved)
+ {
+     s_launch_status = s_launch_info = 0;
+     s_launch_core = -1;
+@@ -1202,8 +1235,11 @@ bool card_launch(const char *path, uint32_t status_ok_mask, char *msg, size_t n)
+     bool checking=request_rw && lease_next_check();
+     if(request_rw && !checking)path="0:/ROMS/ARCADE/TLU55.TLX";
+     bool install=!strcasecmp(path,"0:/ROMS/ARCADE/INSTALL.TLX");
+-    if(install){snprintf(msg,n,"Already provisioned. Start TLRW.TLX");return false;}
+-    bool writing=request_rw;
++    if(install != (approved!=NULL)){
++        snprintf(msg,n,"Use Linux setup on the TV");return false;
++    }
++    static uint8_t sb[1024];
++    bool writing=install || request_rw;
+     if(writing)ro=true;
+     if(writing && !checking && lease_dirty()){
+         snprintf(msg,n,"Writable launch disabled or manual check needed");
+@@ -1256,14 +1292,15 @@ bool card_launch(const char *path, uint32_t status_ok_mask, char *msg, size_t n)
+             }
+         }
+         if (r == FR_OK && !nofile) r = f_open(&f, path, FA_READ);
+-        uint8_t expected_cid[16], uuid[16];
+-        static uint8_t sb[512];
+-        if(r==FR_OK && writing && (s_launch_core!=10 || !linux_image_live() ||
+-           !linux_identity(expected_cid,uuid) ||
+-           memcmp(trial.cid,expected_cid,16) || !sd_native_read(trial.base+2,sb) ||
+-           sb[56]!=0x53 || sb[57]!=0xef || memcmp(sb+104,uuid,16) ||
+-           f_size(&f)!=(checking ? 3966140u : 4104220u))){
+
++        static FILINFO info;
++        if(r==FR_OK && writing && (s_launch_core!=10 || !linux_image_live() ||
++           f_size(&f)!=(install ? 4313036u : checking ? 3966140u : 4104220u) ||
++           (install ? (!setup_new() || lease_dirty() || memcmp(trial.cid,approved,16) ||
++              !blank_header(&trial) || f_stat(TL_NORMAL,&info)!=FR_OK ||
++              info.fsize!=4104220u || f_stat(TL_CHECK,&info)!=FR_OK || info.fsize!=3966140u)
++            : (!sd_native_read(trial.base+2,sb) || !sd_native_read(trial.base+3,sb+512) ||
++               !setup_match(trial.cid,sb,false))))){
+             f_close(&f);
+             snprintf(msg,n,"Linux card, core or bundle mismatch");
+             r=FR_INVALID_OBJECT;
+@@ -1330,7 +1367,7 @@ bool card_launch(const char *path, uint32_t status_ok_mask, char *msg, size_t n)
+             ok = false;
+             snprintf(msg, n, "%s: the core's options could not be set", what);
+         }
+-        if (ok && writing && !stream_proof(&trial,size,checking,&checked)) {
++        if (ok && writing && !stream_proof(&trial,size,checking,install,&checked)) {
+             snprintf(msg,n,"Linux stream verification failed");
+             ok=false;
+         }
+@@ -1338,6 +1375,13 @@ bool card_launch(const char *path, uint32_t status_ok_mask, char *msg, size_t n)
+             snprintf(msg,n,"Linux restart flag not cleared");
+             ok=false;
+         }
++        if (ok && writing && (!native_confirm(&trial) ||
++            (install ? (!blank_header(&trial) || !setup_stage(approved))
++                     : (!sd_native_read(trial.base+2,sb) || !sd_native_read(trial.base+3,sb+512) ||
++                        !setup_match(trial.cid,sb,true))))){
++            snprintf(msg,n,"Linux storage identity not confirmed");
++            ok=false;
++        }
+         if (ok && ro && !trial_seal(&trial,writing?&checked:NULL)) {
+             snprintf(msg,n,"TLRO identity or seal failed");
+             ok = false;
+diff --git a/main/cardfs.h b/main/cardfs.h
+index 4f2dbaa..8212541 100644
+--- a/main/cardfs.h
++++ b/main/cardfs.h
+@@ -28,6 +28,8 @@ bool card_shell_stress(int n, char *msg, size_t len); /* random buffer writes +
+  * the exact length at core register 0xB04 first), then check that
+  * core_status has all of status_ok_mask set (docs/CORE_PROTOCOL.md,
+  * "Loading a file"). */
++bool card_setup_preview(uint8_t cid[16],char *msg,size_t n);
++bool card_setup_install(const uint8_t cid[16],char *msg,size_t n);
+ bool card_launch(const char *path, uint32_t status_ok_mask, char *msg, size_t n);
+ /* card_launch also streams the core's system ROMs (sysrom.h) first, and with
+  * path "" launches a core that has them with no file (length 0). */
+diff --git a/main/check_file.inc b/main/check_file.inc
+index fa410c2..0ba1ee8 100644
+--- a/main/check_file.inc
++++ b/main/check_file.inc
+@@ -1,6 +1,6 @@
+ // Called while held under the exclusive launch lock. Hash, body CRC and
+ // length all belong to the current stream. No reuse across launches.
+-static bool stream_proof(const struct extent *e,uint32_t size,bool checking,check_image *p)
++static bool stream_proof(const struct extent *e,uint32_t size,bool checking,bool install,check_image *p)
+ {
+     uint8_t body[4];
+     *p=(check_image){.base=e->base,.count=e->count,.length=size};
+@@ -8,5 +8,5 @@ static bool stream_proof(const struct extent *e,uint32_t size,bool checking,chec
+        !shell_creg_read(0xb80,p->digest,32) || !shell_creg_read(0xb1c,body,4) ||
+        shell_creg_r8(0xb1a)!=1 || shell_creg_r8(0xb1b)!=1)return false;
+     for(int i=3;i>=0;i--)p->body=(p->body<<8)|body[i];
+-    return checking?check_expected(p):pin_TLRW(p);
++    return install?pin_INSTALL(p):checking?check_expected(p):pin_TLRW(p);
+ }
+diff --git a/main/lease.c b/main/lease.c
+index 8ce3463..56c1a90 100644
+--- a/main/lease.c
++++ b/main/lease.c
+@@ -208,7 +208,7 @@ bool pin_TLRW(const check_image *p){
+ }
+
+ bool pin_INSTALL(const check_image *p){
+- static const unsigned char hash[32]={115,144,38,4,53,116,95,14,109,96,141,213,172,118,94,233,134,46,255,192,241,77,212,159,236,45,78,13,210,127,59,141};
+- return p && p->base==16777216 && p->count==33554432 && p->length==4852044 &&
+-   p->body==1870997874u && !memcmp(p->digest,hash,32);
++    static const uint8_t hash[32]={80,236,32,244,176,33,80,233,218,58,56,122,88,126,179,49,192,66,218,224,196,94,181,71,58,180,222,234,191,225,20,187};
++    return p && p->base==16777216 && p->count==33554432 && p->length==4313036 &&
++        p->body==0x8b708412 && !memcmp(p->digest,hash,32);
+ }
+diff --git a/main/linux_provision.h b/main/linux_provision.h
+index 209659a..c243749 100644
+--- a/main/linux_provision.h
++++ b/main/linux_provision.h
+@@ -4,7 +4,7 @@
+ #include <fcntl.h>
+ #include <unistd.h>
+
+-/* Called only during single-threaded startup, before link, web and menu.
++/* Caller holds the ops lock or is in single-threaded startup.
+  * Never replace a different or damaged record. No SD I/O here. */
+ static inline bool linux_id_equal(const char *path, const uint8_t pins[32])
+ {
+@@ -13,12 +13,12 @@ static inline bool linux_id_equal(const char *path, const uint8_t pins[32])
+            !memcmp(cid, pins, 16) && !memcmp(uuid, pins+16, 16);
+ }
+
+-static inline bool linux_provision(const uint8_t pins[32])
++static inline bool linux_store_identity(const char *target,const uint8_t pins[32])
+ {
+     const char *tmp = LINUX_ID_PATH ".tmp";
+-    int old = open(LINUX_ID_PATH, O_RDONLY);
++    int old = open(target, O_RDONLY);
+     if (old >= 0)
+-        return close(old) == 0 && linux_id_equal(LINUX_ID_PATH, pins);
++        return close(old) == 0 && linux_id_equal(target, pins);
+     if (errno != ENOENT) return false;
+     if (unlink(tmp) && errno != ENOENT) return false;
+     uint8_t record[44] = {'T','L','I','D',1};
+@@ -29,9 +29,16 @@ static inline bool linux_provision(const uint8_t pins[32])
+     int fd = open(tmp, O_CREAT | O_EXCL | O_WRONLY, 0600);
+     if (fd < 0) return false;
+     bool ok = write(fd, record, sizeof record) == (ssize_t)sizeof record && fsync(fd) == 0;
+-    if (close(fd) || !ok || !linux_id_equal(tmp, pins) || rename(tmp, LINUX_ID_PATH)) {
++    if (close(fd) || !ok || !linux_id_equal(tmp, pins) || rename(tmp, target)) {
+         unlink(tmp);
+         return false;
+     }
+-    return linux_id_equal(LINUX_ID_PATH, pins);
++    return linux_id_equal(target, pins);
++}
++
++static inline bool linux_provision(const uint8_t pins[32])
++{
++    int pending=open(LINUX_ID_PATH ".setup",O_RDONLY);
++    if(pending>=0){close(pending);return false;}
++    return errno==ENOENT && linux_store_identity(LINUX_ID_PATH,pins);
+ }
+diff --git a/main/menu.c b/main/menu.c
+index c43d4e6..13de34d 100644
+--- a/main/menu.c
++++ b/main/menu.c
+@@ -50,6 +50,7 @@
+ #include "ops.h"
+ #include "shell.h"
+ #include "linux_slot.h"
++#include "linux_setup.h"
+ #include "tl_bridge.h"
+ #include "sysflow.h"
+ #include "sysrom.h"
+@@ -1339,7 +1340,12 @@ static bool load_menu_core(void)
+  * slot >= 0 the save state is loaded straight away (the browser): no
+  * "Continue?" prompt. A file the core does not take sends the menu core
+  * back with the reason. */
+-static bool launch(int id, const char *p, int slot)
++static bool launch_target(int id,const char *p,int slot,const uint8_t *approved);
++static bool launch(int id,const char *p,int slot)
++{
++    return launch_target(id,p,slot,NULL);
++}
++static bool launch_target(int id,const char *p,int slot,const uint8_t *approved)
+ {
+     char msg[160];
+     const char *name = strrchr(p, '/');
+@@ -1384,7 +1390,7 @@ static bool launch(int id, const char *p, int slot)
+         return false;
+     }
+     bool loaded = ops_load(id, false, msg, sizeof msg);
+-    bool ok = loaded && card_launch(p, 0x1, msg, sizeof msg); /* core_status[0] = ROM loaded */
++    bool ok = loaded && (approved ? card_setup_install(approved,msg,sizeof msg) : card_launch(p, 0x1, msg, sizeof msg)); /* core_status[0] = ROM loaded */
+     const uint8_t *stx;
+     const char *sre;
+     int ss = card_launch_sets(&stx, &sre);
+@@ -1419,7 +1425,7 @@ static bool launch(int id, const char *p, int slot)
+         return false;
+     }
+     reload_count = 0;
+-    snprintf(s_last_rom, sizeof s_last_rom, "%s", p);
++    snprintf(s_last_rom, sizeof s_last_rom, "%s", approved ? TL_NORMAL : p);
+     int hw = storage_hwid_from_launch(loaded, ok, card_launch_core_id());
+     if (hw >= 0) storage_hwid_note(id, hw); /* this stored core is that hardware core (save-state files name it) */
+     if (ok && slot >= 0) { /* pause, load, let go (as the web page does) */
+@@ -1466,6 +1472,13 @@ static int s_nl, s_lsel, s_ltop;      /* s_ltop: the first system shown */
+ static bool s_focus_r;                /* the right list has the focus */
+ static int *s_view, s_nv;             /* the system's games: indices into s_lib.g */
+ static int s_view_core = -2;          /* the core s_view was made for (-2 none) */
++static struct {
++    uint8_t cid[16];
++    int id,step;
++    int64_t expires,earliest;
++} setup_prompt;
++static bool s_view_setup;
++static bool local_input; /* menu task, only true while dispatching hardware keys */
+ static bool s_view_start;             /* a "Start <system>" line on top (no files, system ROMs, or not yet asked) */
+ static int s_rsel, s_rtop;            /* right list, the Start line counted */
+ static struct { int16_t sel, top; } s_pos[CORE_ID_MAX + 1];
+@@ -1563,6 +1576,8 @@ static void view_make(void)
+ {
+     pos_save();
+     s_list_gen++;
++    setup_prompt.step=0;
++    s_view_setup=false;
+     s_nv = 0, s_view_start = false, s_rsel = s_rtop = 0;
+     s_view_core = -2;
+     if (!s_nl) return;
+@@ -1573,6 +1588,7 @@ static void view_make(void)
+     int id = s_left[s_lsel].core;
+     if (s_left[s_lsel].linux_start) {
+         s_view_core = id;
++        s_view_setup=setup_new() && !lease_dirty();
+         s_view_start = true;
+         return;
+     }
+@@ -1601,6 +1617,7 @@ static void left_cb(int id, const core_header_t *h, void *ctx)
+     core_meta_t m;
+     if (s_nl >= LEFT_MAX - 3) return;
+     bool installed = linux_slot(id, h);
++    if(installed)for(int i=0;i<s_nl;i++)if(s_left[i].linux_start)return;
+     if (installed) snprintf(m.sys, sizeof m.sys, "Linux");
+     else if (!storage_meta_get(id, &m) || !m.sys[0] || storage_system_core(m.sys) != id) return;
+     s_left[s_nl].linux_start = installed;
+@@ -1773,7 +1790,7 @@ static void home_render(void)
+         uint8_t a = k == s_rsel && s_focus_r ? A_SEL : A_ITEM;
+         if (kind == L_SET) set_label(k, t + 1, sizeof t - 1), t[0] = ' ';
+         else if (s_view_start && k == 0) {
+-            snprintf(t, sizeof t, " Start %s", s_left[s_lsel].name);
++            snprintf(t, sizeof t, s_view_setup ? " Set up %s" : " Start %s", s_left[s_lsel].name);
+             if (a != A_SEL) a = A_CORE;
+         } else {
+             int gi = s_view[k - s_view_start];
+@@ -1895,7 +1912,30 @@ static void start_core(int id)
+             snprintf(s_msg, sizeof s_msg, " Linux core changed. Select it again.");
+             return;
+         }
+-        launch(id, "0:/ROMS/ARCADE/TLU55.TLX", -1);
++        if(s_view_setup){
++            if(!local_input){
++                snprintf(s_msg,sizeof s_msg," Use a local keyboard or gamepad for setup");
++                return;
++            }
++            char reason[120]={0};
++            uint8_t cid[16];
++            xSemaphoreGive(s_mx);
++            bool ok=card_setup_preview(cid,reason,sizeof reason);
++            xSemaphoreTake(s_mx,portMAX_DELAY);
++            if(!ok || !s_active || !s_focus_r || !s_nl || s_left[s_lsel].core!=id ||
++               !s_view_setup || !s_left[s_lsel].linux_start){
++                snprintf(s_msg,sizeof s_msg," %.110s",ok?"Select Linux again":reason);
++                return;
++            }
++            memcpy(setup_prompt.cid,cid,16);
++            setup_prompt.id=id;
++            setup_prompt.expires=esp_timer_get_time()+30000000;
++            setup_prompt.earliest=esp_timer_get_time()+500000;
++            setup_prompt.step=1;
++            snprintf(s_msg,sizeof s_msg," Erase 16 GiB in SD partition 3? Right to review, Back cancels");
++            return;
++        }
++        launch(id, TL_NORMAL, -1);
+         return;
+     }
+     char msg[160];
+@@ -2119,6 +2159,29 @@ static void home_key(int k)
+     s_msg[0] = 0;
+     if (!s_nl) return;
+     const int kind = s_left[s_lsel].kind, n = right_n();
++    if(setup_prompt.step){
++        int step=setup_prompt.step;
++        setup_prompt.step=0;
++        int id=setup_prompt.id;
++        if(local_input && esp_timer_get_time()>=setup_prompt.earliest &&
++           s_view_setup && s_focus_r && kind==L_CORE && s_left[s_lsel].linux_start &&
++           s_left[s_lsel].core==id && esp_timer_get_time()<setup_prompt.expires){
++            if(step==1 && k==MENU_KEY_RIGHT){
++                setup_prompt.earliest=esp_timer_get_time()+500000;
++                setup_prompt.step=2;
++                snprintf(s_msg,sizeof s_msg," Erase partition 3 and install Linux? A/Enter confirms, Back cancels");
++                return;
++            }
++            if(step==2 && k==MENU_KEY_SELECT){
++                uint8_t approved[16];
++                memcpy(approved,setup_prompt.cid,16);
++                launch_target(id,TL_INSTALL,-1,approved);
++                return;
++            }
++        }
++        snprintf(s_msg,sizeof s_msg," Linux setup cancelled");
++        return;
++    }
+     if (!s_focus_r) {
+         switch (k) {
+         case MENU_KEY_UP: s_lsel = (s_lsel + s_nl - 1) % s_nl, view_make(); break;
+@@ -3606,7 +3669,11 @@ static void task(void *arg)
+             if (s_active) {
+                 s_activity = esp_timer_get_time();
+                 if (s_saver) { s_saver = false; woke = true; render(); }
+-                else if (!woke && !s_wake_release) act(k);
++                else if (!woke && !s_wake_release) {
++                    local_input=k>0;
++                    act(local_input?k:-k);
++                    local_input=false;
++                }
+             }
+             xSemaphoreGive(s_mx);
+             acted = true;
+@@ -3651,7 +3718,10 @@ void menu_init(void)
+     xTaskCreate(task, "menu", 8192, NULL, 4, NULL);
+ }
+
+-void menu_key(int k) { xQueueSend(s_keys, &k, 0); }
++void menu_key(int k) {
++    // Web/serial navigation may not confirm a destructive setup.
++    if(k>=MENU_KEY_UP && k<=MENU_KEY_NEXT) xQueueSend(s_keys, &(int){-k}, 0);
++}
+
+ void menu_set_enabled(bool on) { s_enabled = on; }
+ bool menu_enabled(void) { return s_enabled; }

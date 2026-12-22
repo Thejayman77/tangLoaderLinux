@@ -1,0 +1,233 @@
+diff --git a/main/cardfs.c b/main/cardfs.c
+index 403de82..70c61b4 100644
+--- a/main/cardfs.c
++++ b/main/cardfs.c
+@@ -1183,14 +1183,33 @@ static bool blank_header(const struct extent *e)
+     return true;
+ }
+
+-bool card_setup_preview(uint8_t cid[16],char *msg,size_t n)
++// 0 refuses, 1 requires fresh local erase consent, 2 continues normal boot.
++static int setup_action(const struct extent *e)
++{
++    static uint8_t sb[1024];
++    uint8_t saved[16];
++    if(lease_active() || (lease_dirty() && !lease_installer()))return 0;
++    if(setup_new())return !lease_dirty() && blank_header(e);
++    if(!setup_pending(saved))return 0;
++    if(memcmp(saved,e->cid,16))return blank_header(e);
++    if(!sd_native_read(e->base+2,sb) || !sd_native_read(e->base+3,sb+512))return 0;
++    if(setup_volume(sb))return 2;
++    // A foreign ext4 UUID is never an interrupted copy of this image.
++    if(sb[56]==0x53 && sb[57]==0xef && memcmp(sb+104,setup_uuid,16))return 0;
++    return 1;
++}
++
++int card_setup_preview(uint8_t cid[16],char *msg,size_t n)
+ {
+     struct extent e={0};
+     if(!begin(msg,n))return false;
+     uint32_t st;
+-    bool ok=setup_new() && !lease_dirty() && shell_cmd(SH_STATUS,0,&st) && st>>24==1 &&
+-        sd_extent_identity(e.cid) && native_begin(&e,s_sd.sectors) &&
+-        blank_header(&e) && native_confirm(&e);
++    int ok=0;
++    if(shell_cmd(SH_STATUS,0,&st) && st>>24==1 &&
++       sd_extent_identity(e.cid) && native_begin(&e,s_sd.sectors)){
++        ok=setup_action(&e);
++        if(!native_confirm(&e))ok=0;
++    }
+     if(ok)memcpy(cid,e.cid,16);
+     else snprintf(msg,n," Need unused 16 GiB Linux partition in slot 3");
+     end();
+@@ -1241,7 +1260,7 @@ static bool launch_file(const char *path,uint32_t status_ok_mask,char *msg,size_
+     static uint8_t sb[1024];
+     bool writing=install || request_rw;
+     if(writing)ro=true;
+-    if(writing && !checking && lease_dirty()){
++    if(writing && !checking && lease_dirty() && !(install && lease_installer())){
+         snprintf(msg,n,"Writable launch disabled or manual check needed");
+         return false;
+     }
+@@ -1295,9 +1314,9 @@ static bool launch_file(const char *path,uint32_t status_ok_mask,char *msg,size_
+
+         static FILINFO info;
+         if(r==FR_OK && writing && (s_launch_core!=10 || !linux_image_live() ||
+-           f_size(&f)!=(install ? 4313036u : checking ? 3966140u : 4104220u) ||
+-           (install ? (!setup_new() || lease_dirty() || memcmp(trial.cid,approved,16) ||
+-              !blank_header(&trial) || f_stat(TL_NORMAL,&info)!=FR_OK ||
++           f_size(&f)!=(install ? 4312928u : checking ? 3966140u : 4104220u) ||
++           (install ? (memcmp(trial.cid,approved,16) ||
++              setup_action(&trial)!=1 || f_stat(TL_NORMAL,&info)!=FR_OK ||
+               info.fsize!=4104220u || f_stat(TL_CHECK,&info)!=FR_OK || info.fsize!=3966140u)
+             : (!sd_native_read(trial.base+2,sb) || !sd_native_read(trial.base+3,sb+512) ||
+                !setup_match(trial.cid,sb,false))))){
+@@ -1376,7 +1395,7 @@ static bool launch_file(const char *path,uint32_t status_ok_mask,char *msg,size_
+             ok=false;
+         }
+         if (ok && writing && (!native_confirm(&trial) ||
+-            (install ? (!blank_header(&trial) || !setup_stage(approved))
++            (install ? (setup_action(&trial)!=1 || !setup_stage(approved))
+                      : (!sd_native_read(trial.base+2,sb) || !sd_native_read(trial.base+3,sb+512) ||
+                         !setup_match(trial.cid,sb,true))))){
+             snprintf(msg,n,"Linux storage identity not confirmed");
+diff --git a/main/cardfs.h b/main/cardfs.h
+index 8212541..88906e9 100644
+--- a/main/cardfs.h
++++ b/main/cardfs.h
+@@ -28,7 +28,7 @@ bool card_shell_stress(int n, char *msg, size_t len); /* random buffer writes +
+  * the exact length at core register 0xB04 first), then check that
+  * core_status has all of status_ok_mask set (docs/CORE_PROTOCOL.md,
+  * "Loading a file"). */
+-bool card_setup_preview(uint8_t cid[16],char *msg,size_t n);
++int card_setup_preview(uint8_t cid[16],char *msg,size_t n);
+ bool card_setup_install(const uint8_t cid[16],char *msg,size_t n);
+ bool card_launch(const char *path, uint32_t status_ok_mask, char *msg, size_t n);
+ /* card_launch also streams the core's system ROMs (sysrom.h) first, and with
+diff --git a/main/lease.c b/main/lease.c
+index 56c1a90..794b38e 100644
+--- a/main/lease.c
++++ b/main/lease.c
+@@ -92,20 +92,36 @@ static bool persist(unsigned target)
+     saved=r;state=target;
+     return true;
+ }
+-bool lease_arm(const uint8_t cid[16],const uint8_t token[16],uint32_t menu_crc)
++bool lease_installer(void)
++{
++    return (state==DIRTY || lease_attachable()) && !saved.attempt &&
++        pin_INSTALL(&saved.image) && verify(PATH,&saved);
++}
++static bool arm(const uint8_t cid[16],const uint8_t token[16],uint32_t menu_crc,const check_image *installer)
+ {
+     uint8_t any=0, all=255;
+     for(int i=0;i<16;i++){any|=token[i];all&=token[i];}
+-    if(state!=CLEAR || !menu_crc || !any || all==255)return false;
++    unsigned previous=state;
++    if(previous!=CLEAR && !(installer && previous==DIRTY && lease_installer()))return false;
++    if(!menu_crc || !any || all==255)return false;
+     state=INVALID;
+-    if(web){state=CLEAR;return false;}
++    if(web){state=previous;return false;}
+     memset(&saved,0,sizeof saved);
+     saved.code=255;
++    if(installer)saved.image=*installer;
+     saved.menu_crc=menu_crc;
+     memcpy(saved.token,token,16);
+     memcpy(saved.cid,cid,16);
+     return persist(LIVE);
+ }
++bool lease_arm(const uint8_t cid[16],const uint8_t token[16],uint32_t crc)
++{
++    return arm(cid,token,crc,NULL);
++}
++bool lease_install(const uint8_t cid[16],const uint8_t token[16],uint32_t crc,const check_image *proof)
++{
++    return pin_INSTALL(proof) && arm(cid,token,crc,proof);
++}
+ static bool remove_record(void)
+ {
+     if(state!=LIVE || !verify(PATH,&saved) || unlink(PATH))return false;
+@@ -208,7 +224,7 @@ bool pin_TLRW(const check_image *p){
+ }
+
+ bool pin_INSTALL(const check_image *p){
+-    static const uint8_t hash[32]={80,236,32,244,176,33,80,233,218,58,56,122,88,126,179,49,192,66,218,224,196,94,181,71,58,180,222,234,191,225,20,187};
+-    return p && p->base==16777216 && p->count==33554432 && p->length==4313036 &&
+-        p->body==0x8b708412 && !memcmp(p->digest,hash,32);
++    static const uint8_t hash[32]={38,169,214,129,246,2,101,1,172,223,89,64,210,89,19,151,119,210,250,37,24,134,110,10,103,113,9,176,126,67,211,61};
++    return p && p->base==16777216 && p->count==33554432 && p->length==4312928 &&
++        p->body==0x13b6bd32 && !memcmp(p->digest,hash,32);
+ }
+diff --git a/main/lease.h b/main/lease.h
+index 7dde9bf..f4ec335 100644
+--- a/main/lease.h
++++ b/main/lease.h
+@@ -43,4 +43,6 @@ bool lease_manual(uint8_t tag[16],bool confirm,int *code);
+
+ bool pin_TLRW(const check_image *p);
+
++bool lease_installer(void);
++bool lease_install(const uint8_t cid[16],const uint8_t token[16],uint32_t crc,const check_image *proof);
+ bool pin_INSTALL(const check_image *p);
+diff --git a/main/linux_provision.h b/main/linux_provision.h
+index c243749..c0136b1 100644
+--- a/main/linux_provision.h
++++ b/main/linux_provision.h
+@@ -38,6 +38,9 @@ static inline bool linux_store_identity(const char *target,const uint8_t pins[32
+
+ static inline bool linux_provision(const uint8_t pins[32])
+ {
++    int prior=open(LINUX_ID_PATH ".setup64",O_RDONLY);
++    if(prior>=0){close(prior);return false;}
++    if(errno!=ENOENT)return false;
+     int pending=open(LINUX_ID_PATH ".setup",O_RDONLY);
+     if(pending>=0){close(pending);return false;}
+     return errno==ENOENT && linux_store_identity(LINUX_ID_PATH,pins);
+diff --git a/main/menu.c b/main/menu.c
+index 13de34d..20d27f6 100644
+--- a/main/menu.c
++++ b/main/menu.c
+@@ -1588,7 +1588,8 @@ static void view_make(void)
+     int id = s_left[s_lsel].core;
+     if (s_left[s_lsel].linux_start) {
+         s_view_core = id;
+-        s_view_setup=setup_new() && !lease_dirty();
++        uint8_t pending_cid[16];
++        s_view_setup=(setup_new() && !lease_dirty()) || setup_pending(pending_cid);
+         s_view_start = true;
+         return;
+     }
+@@ -1790,7 +1791,8 @@ static void home_render(void)
+         uint8_t a = k == s_rsel && s_focus_r ? A_SEL : A_ITEM;
+         if (kind == L_SET) set_label(k, t + 1, sizeof t - 1), t[0] = ' ';
+         else if (s_view_start && k == 0) {
+-            snprintf(t, sizeof t, s_view_setup ? " Set up %s" : " Start %s", s_left[s_lsel].name);
++            snprintf(t, sizeof t, s_view_setup ?
++                (setup_new() ? " Set up %s" : " Continue %s") : " Start %s",s_left[s_lsel].name);
+             if (a != A_SEL) a = A_CORE;
+         } else {
+             int gi = s_view[k - s_view_start];
+@@ -1920,13 +1922,17 @@ static void start_core(int id)
+             char reason[120]={0};
+             uint8_t cid[16];
+             xSemaphoreGive(s_mx);
+-            bool ok=card_setup_preview(cid,reason,sizeof reason);
++            int ok=card_setup_preview(cid,reason,sizeof reason);
+             xSemaphoreTake(s_mx,portMAX_DELAY);
+             if(!ok || !s_active || !s_focus_r || !s_nl || s_left[s_lsel].core!=id ||
+                !s_view_setup || !s_left[s_lsel].linux_start){
+                 snprintf(s_msg,sizeof s_msg," %.110s",ok?"Select Linux again":reason);
+                 return;
+             }
++            if(ok==2){
++                launch(id,TL_NORMAL,-1);
++                return;
++            }
+             memcpy(setup_prompt.cid,cid,16);
+             setup_prompt.id=id;
+             setup_prompt.expires=esp_timer_get_time()+30000000;
+diff --git a/main/recovery.c b/main/recovery.c
+index e2e634d..94d2687 100644
+--- a/main/recovery.c
++++ b/main/recovery.c
+@@ -52,7 +52,8 @@ static bool stage_token(const uint8_t cid[16],const check_image *proof)
+         body=body*256u+b;len=len*256u+l;
+     }
+     return shell_creg_r8(0xb1b)==1 && proof->body==body && proof->length==len &&
+-        shell_creg_r8(0xb15)==gen && (check_expected(proof)?lease_start_check(cid,token,crc,proof,gen):lease_arm(cid,token,crc));
++        shell_creg_r8(0xb15)==gen && (check_expected(proof)?lease_start_check(cid,token,crc,proof,gen):
++        pin_INSTALL(proof)?lease_install(cid,token,crc,proof):lease_arm(cid,token,crc));
+ }
+ bool session_stage(const uint8_t cid[16]){return stage_token(cid,NULL);}
+ bool session_check_stage(const uint8_t cid[16],const check_image *proof)
+@@ -110,7 +111,8 @@ bool session_recover(unsigned core,int *flags,bool handoff)
+     if(!lease_attachable())return false;
+     if(handoff && core!=10)return false;
+     if(core==1)
+-        return session_menu(0) && menu_live() && fresh_card() && menu_live() && lost();
++        return session_menu(0) && menu_live() && (lease_installer() || fresh_card()) &&
++            menu_live() && lost();
+     if(core!=10 || shell_creg_r8(0xb10)!=0x53 || shell_creg_r8(0xb13)!=2 ||
+        shell_creg_r8(0xb19)!=0x37)return false;
+     int bits=shell_creg_r8(0xb18);

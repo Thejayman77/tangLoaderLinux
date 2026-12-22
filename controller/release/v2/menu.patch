@@ -1,0 +1,246 @@
+--- a/main/menu.c
++++ b/main/menu.c
+@@ -1466,7 +1466,7 @@
+     uint8_t kind;
+     int core;
+     char name[40];
+-    bool linux_start;
++    bool linux_start, dos_start;
+ } s_left[LEFT_MAX];
+ static int s_nl, s_lsel, s_ltop;      /* s_ltop: the first system shown */
+ static bool s_focus_r;                /* the right list has the focus */
+@@ -1496,10 +1496,54 @@
+     int64_t t;
+ } s_cont;
+ 
++/* Applications are not ROM indices. Row zero remains the normal boot. */
++#include "catalog.h"
++static bool have_dos_game;
++static const app_list *app_menu=&default_apps;
++#include "dos_menu.h"
++static bool dos_image(const core_header_t *h)
++{
++    return h->usercode==0xf163 && h->data_crc32==0xd971bf8c;
++}
++static const app_list *shortcut_list(void)
++{
++    if (!s_nl || s_left[s_lsel].kind!=L_CORE) return NULL;
++    if (s_left[s_lsel].dos_start && have_dos_game) return &dos_apps;
++    return s_left[s_lsel].linux_start ? app_menu : NULL;
++}
++static bool dos_direct;
++static uint32_t dos_generation;
++static bool app_text(void *ctx,const uint8_t *data,size_t len)
++{
++    if (len>=4096 || memchr(data,0,len)) return false;
++    memcpy(ctx,data,len);
++    ((char *)ctx)[len]=0;
++    return true;
++}
++static app_list *read_apps(void)
++{
++    char msg[100];
++    char *buf=heap_caps_calloc(1,4096,MALLOC_CAP_SPIRAM);
++    app_list *list=heap_caps_malloc(sizeof *list,MALLOC_CAP_SPIRAM);
++    if (!buf || !list ||
++        !rominfo_file_read("0:/ROMS/INFO/APPS.TSV",app_text,buf,msg,sizeof msg) ||
++        !parse_apps(buf,list)) {
++        free(list);
++        list=NULL;
++    }
++    free(buf);
++    return list;
++}
++static void set_apps(app_list *next)
++{
++    if (app_menu!=&default_apps) free((void *)app_menu);
++    app_menu=next?next:&default_apps;
++}
+ static int right_n(void)
+ {
+     if (!s_nl) return 0;
+     int k = s_left[s_lsel].kind;
++    if (k == L_CORE && shortcut_list()) return s_view_setup ? 1 : shortcut_list()->count;
+     return k == L_CORE ? s_nv + s_view_start : k == L_SET ? S_N : 0;
+ }
+ 
+@@ -1586,10 +1630,10 @@
+         return;
+     }
+     int id = s_left[s_lsel].core;
+-    if (s_left[s_lsel].linux_start) {
++    if (shortcut_list()) {
+         s_view_core = id;
+         uint8_t pending_cid[16];
+-        s_view_setup=(setup_new() && !lease_dirty()) || setup_pending(pending_cid);
++        s_view_setup=s_left[s_lsel].linux_start && ((setup_new() && !lease_dirty()) || setup_pending(pending_cid));
+         s_view_start = true;
+         return;
+     }
+@@ -1622,6 +1666,7 @@
+     if (installed) snprintf(m.sys, sizeof m.sys, "Linux");
+     else if (!storage_meta_get(id, &m) || !m.sys[0] || storage_system_core(m.sys) != id) return;
+     s_left[s_nl].linux_start = installed;
++    s_left[s_nl].dos_start = !strcmp(m.sys,"DOSPGA") && dos_image(h);
+     s_left[s_nl].kind = L_CORE, s_left[s_nl].core = id;
+     snprintf(s_left[s_nl].name, sizeof s_left[s_nl].name, "%s", m.sys);
+     s_nl++;
+@@ -1693,6 +1738,13 @@
+ static bool home_art(char *dir, size_t dn, char *rom, size_t rn, int *key)
+ {
+     if (!s_focus_r || !s_nl || s_left[s_lsel].kind != L_CORE || !s_lib_ok) return false;
++    if (!s_view_setup && shortcut_list() && shortcut_list()!=&default_apps) {
++        snprintf(dir,dn,"0:/ROMS");
++        bool dos=shortcut_list()==&dos_apps;
++        snprintf(rom,rn,"%c%s",dos?'D':'L',s_rsel?shortcut_list()->entries[s_rsel].id:"shell");
++        *key=LIB_GAMES_MAX+(dos?APP_MAX:0)+s_rsel;
++        return true;
++    }
+     int k = s_rsel - s_view_start;
+     if (k < 0 || k >= s_nv) return false;
+     const lib_game_t *g = &s_lib.g[s_view[k]];
+@@ -1790,6 +1842,10 @@
+         int k = s_rtop + i, r = gr0 + i;
+         uint8_t a = k == s_rsel && s_focus_r ? A_SEL : A_ITEM;
+         if (kind == L_SET) set_label(k, t + 1, sizeof t - 1), t[0] = ' ';
++        else if (shortcut_list() && !s_view_setup) {
++            snprintf(t, sizeof t, " %s", shortcut_list()->entries[k].title);
++            if (!k && a != A_SEL) a = A_CORE;
++        }
+         else if (s_view_start && k == 0) {
+             snprintf(t, sizeof t, s_view_setup ?
+                 (setup_new() ? " Set up %s" : " Continue %s") : " Start %s",s_left[s_lsel].name);
+@@ -1856,7 +1912,16 @@
+     const int d0 = s_fine ? hc(46) : 0, dw = s_fine ? hce(62) - d0 + 1 : 22;
+     const int dr0 = s_fine ? hr(13) : rg_row[RG_DETAIL], dr1 = s_fine ? hre(15) : dr0 + 3;
+     const uint8_t dbg = s_fine ? 0 : 0x80; /* region cells: the pane's darkening themselves */
+-    if (core && s_focus_r && s_rsel >= s_view_start && s_nv) {
++    if (core && s_focus_r && !s_view_setup && shortcut_list()) {
++        if (!s_fine) {
++            region(RG_DETAIL, TS_12, 740, 428, 22, 4);
++            for (int r = dr0; r <= dr1; r++) put(r, 0, "", dbg, dw);
++        }
++        put(dr0, d0, shortcut_list()->entries[s_rsel].title, A_ITEM | dbg, dw);
++        put(dr0+1, d0, shortcut_list()->entries[s_rsel].hint, A_YEAR | dbg, dw);
++        put(dr0+2, d0, shortcut_list()->entries[s_rsel].category, A_DIM | dbg, dw);
++        if (dr0+3<=dr1) put(dr0+3, d0, s_rsel ? "Quit to loader" : shortcut_list()==&dos_apps ? "Normal FreeDOS boot" : "Type guide for help", A_DIM | dbg, dw);
++    } else if (core && s_focus_r && s_rsel >= s_view_start && s_nv) {
+         const lib_game_t *g = &s_lib.g[s_view[s_rsel - s_view_start]];
+         const rom_info_t *e = &g->ri;
+         int line = dr0;
+@@ -1908,7 +1973,15 @@
+ /* a core without files (DOSPGA), or one with system ROMs started bare (CoCo BASIC) */
+ static void start_core(int id)
+ {
+-    if (s_left[s_lsel].linux_start) {
++    bool dos=s_left[s_lsel].dos_start;
++    if (dos) {
++        core_header_t h;
++        if (!storage_header(id,&h) || !dos_image(&h)) {
++            snprintf(s_msg,sizeof s_msg," DOS core changed. Select it again.");
++            return;
++        }
++    }
++    if (shortcut_list()==app_menu) {
+         core_header_t h;
+         if (!storage_header(id, &h) || !linux_slot(id, &h)) {
+             snprintf(s_msg, sizeof s_msg, " Linux core changed. Select it again.");
+@@ -1941,20 +2014,26 @@
+             snprintf(s_msg,sizeof s_msg," Erase 16 GiB in SD partition 3? Right to review, Back cancels");
+             return;
+         }
+-        launch(id, TL_NORMAL, -1);
++        const char *app = shortcut_list()->entries[s_rsel].id;
++        if (launch(id, TL_NORMAL, -1)) tl_launch_set(app);
+         return;
+     }
+     char msg[160];
+     static uint8_t sd[SYSROM_DESC_LEN];
+-    if (storage_sys_get(id, sd)) { /* a core with system ROMs starts as a launch with no file */
++    if (!dos && storage_sys_get(id, sd)) { /* a core with system ROMs starts as a launch with no file */
+         launch(id, "", -1);
+         return;
+     }
+     snprintf(s_msg, sizeof s_msg, " starting %s ...", s_left[s_lsel].name);
+     render();
+     if (s_active) flush_now();
++    unsigned row=s_rsel;
+     xSemaphoreGive(s_mx);
+-    bool ok = ops_load(id, false, msg, sizeof msg);
++    bool ok = !dos || !have_dos_game || (row<(unsigned)dos_apps.count &&
++        dos_prepare(row,dos_apps.entries[row].id,msg,sizeof msg));
++    if (ok) ok=ops_load(id,false,msg,sizeof msg);
++    dos_direct=ok && dos && row;
++    dos_generation=ops_generation();
+     xSemaphoreTake(s_mx, portMAX_DELAY);
+     snprintf(s_msg, sizeof s_msg, " %s", msg);
+     if (!ok) return;
+@@ -2221,7 +2300,7 @@
+         } else if (kind == L_CORE && n) {
+             int id = s_left[s_lsel].core;
+             pos_save();
+-            if (s_view_start && s_rsel == 0) start_core(id);
++            if (shortcut_list() || (s_view_start && s_rsel == 0)) start_core(id);
+             else {
+                 char p[300];
+                 lib_path(&s_lib, s_view[s_rsel - s_view_start], p, sizeof p);
+@@ -2259,6 +2338,8 @@
+         if (c == 0) {
+             printf("menu: the SD card was removed or changed\n");
+             if (s_art.on) art_off();
++            set_apps(NULL);
++            have_dos_game=false;
+             s_lib_ok = false;
+             s_lib_t = esp_timer_get_time();
+             snprintf(s_lib_note, sizeof s_lib_note, " No SD card. Insert one: the library is read again by itself.");
+@@ -2295,8 +2376,12 @@
+     s_lib_ok = false; /* the arrays are rewritten while the lock is free */
+     xSemaphoreGive(s_mx);
+     int n = rominfo_library_build(&s_lib, msg, sizeof msg);
++    app_list *next_apps=n>=0?read_apps():NULL;
++    bool dos_ready=n>=0 && dos_installed();
+     ops_menu_release();
+     xSemaphoreTake(s_mx, portMAX_DELAY);
++    set_apps(next_apps);
++    have_dos_game=dos_ready;
+     memcpy(s_lib_key, key, sizeof key);
+     s_lib_tried = true;
+     s_lib_t = esp_timer_get_time();
+@@ -2755,6 +2840,7 @@
+     int kind = s_left[s_lsel].kind;
+     if (!s_focus_r) snprintf(name, n, "%s", s_left[s_lsel].name);
+     else if (kind == L_SET) set_label(s_rsel, name, n);
++    else if (kind == L_CORE && shortcut_list()) snprintf(name, n, "%s", s_view_setup ? (setup_new() ? "Set up Linux" : "Continue Linux") : shortcut_list()->entries[s_rsel].title);
+     else if (kind == L_CORE && s_view_start && s_rsel == 0) snprintf(name, n, "Start %s", s_left[s_lsel].name);
+     else if (kind == L_CORE && s_lib_ok && s_rsel - s_view_start < s_nv) snprintf(name, n, "%s", s_lib.g[s_view[s_rsel - s_view_start]].ri.name);
+     return name;
+@@ -3389,13 +3475,28 @@
+                 next = 50;
+             } else act = OSD_EXIT;
+         }
++        // Only the directly launched DOS session may return via OUT E0h.
++        if (dos_direct && dos_generation!=ops_generation()) dos_direct=false;
++        if (dos_direct && have_st && (st>>24)==5 && service && act==OSD_NONE && !osd_is_open()) {
++            uint32_t lo;
++            if (shell_cmd(SH_INFO_LO,0,&lo) && ((lo>>8)&0xffff)==0xd091) act=OSD_EXIT;
++        }
+         // After hotkeys, before save processing. No independent JTAG task.
+         // B14 bit 6 follows CMD24 BUSY even during ordinary file writes.
+         // Keep NAPT alive through that flag alone. Preserve every shutdown gate.
+         const bool bridge_live = (live_flags & ~0x40)==1;
+         if (bridge_live && !lease_checking() && !osd_sd_active() &&
+             !osd_is_open() && act==OSD_NONE && !(st & SH_RESP_MENU)) {
+-            if (tl_bridge_poll()) next=fast55?0:10;
++            if (tl_bridge_poll(false)) next=fast55?0:10;
++            // A completed direct app uses the same SD save path as F12 Exit.
++            if (tl_launch_finished() && lease_active()) act=OSD_EXIT;
++        } else if (!lease_checking() && ((live_flags & ~0x60)==3 ||
++                   (live_flags & ~0x40)==9 || (bridge_live && osd_sd_active()))) {
++            if(tl_bridge_poll(true)) next=fast55?0:10;
++        } else if (bridge_live && !lease_checking() &&
++                   (act==OSD_EXIT || act==OSD_RESET || act==OSD_SAVE_EXIT)) {
++            // Preserve any pending USB reply until the freeze starts.
++            next=10;
+         } else if (act!=OSD_NONE || !bridge_live || lease_checking() || osd_sd_active()) {
+             tl_bridge_stop();
+         }

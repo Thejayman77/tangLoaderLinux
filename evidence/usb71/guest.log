@@ -1,0 +1,37 @@
+Tang Linux    /root on SD    /tmp in RAM    Type guide for commands
+~ # usb mount
+Scanning USB storage...
+ tlusb: tlusb1
+Mounted /dev/tlusb1 at /mnt/usb (read-only).
+~ # cat /mnt/usb/games/d1/note.txt
+USB51_verified
+~ # usb mount rw
+Run cd and usb eject before changing mode.
+~ # usb eject
+USB disk detached. Safe to unplug.
+~ # usb mount rw
+Scanning USB storage...
+Mounted /dev/tlusb at /mnt/usb (read-write).
+~ # echo tang71 > /mnt/usb/proof.txt
+~ # usb eject
+USB disk detached. Safe to unplug.
+~ # usb mount
+Scanning USB storage...
+ tlusb: tlusb1
+Mounted /dev/tlusb1 at /mnt/usb (read-only).
+~ # cat /mnt/usb/proof.txt
+tang71
+~ # usb eject
+USB disk detached. Safe to unplug.
+~ # usb mount rw
+Scanning USB storage...
+Mounted /dev/tlusb at /mnt/usb (read-write).
+~ # echo finish71 >> /mnt/usb/proof.txt
+~ #
+367549977 control 8 value 101 writes 272 checks 272
+FAT dirty=0
+373895067 control 8 value 201 writes 280 checks 280
+FAT dirty=1
+380340764 control 8 value 102 writes 288 checks 288
+FAT dirty=0
+released at 380340764 cycles, reads 1314 sectors, writes 288

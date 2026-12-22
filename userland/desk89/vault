@@ -1,0 +1,91 @@
+#!/usr/tl59/lua
+-- Lantern Vault. A two-step depth-first walk carves a connected dungeon.
+local W,H=23,15
+local cyan,yellow,green,red,off="\27[96m","\27[93m","\27[92m","\27[91m","\27[0m"
+local dirs={w={0,-1},s={0,1},a={-1,0},d={1,0}}
+local function shuffle(t)
+    for i=#t,2,-1 do local j=math.random(i);t[i],t[j]=t[j],t[i] end
+    return t
+end
+local map,seen,x,y,oil,relics,turn,ending,msg
+local function new()
+    map,seen={},{}
+    for j=1,H do
+        map[j]={};seen[j]={}
+        for i=1,W do map[j][i]="#" end
+    end
+    local floors={}
+    local function carve(i,j)
+        map[j][i]="."
+        if i~=2 or j~=2 then floors[#floors+1]={i,j} end
+        for _,d in ipairs(shuffle{dirs.w,dirs.s,dirs.a,dirs.d}) do
+            local a,b=i+2*d[1],j+2*d[2]
+            if a>1 and a<W and b>1 and b<H and map[b][a]=="#" then
+                map[j+d[2]][i+d[1]]=".";carve(a,b)
+            end
+        end
+    end
+    carve(2,2)
+    -- Loops give the player a choice of route.
+    for k=1,24 do
+        local i,j=math.random(3,W-2),math.random(3,H-2)
+        if map[j][i]=="#" and (map[j-1][i]=="." and map[j+1][i]=="." or
+            map[j][i-1]=="." and map[j][i+1]==".") then map[j][i]="." end
+    end
+    shuffle(floors)
+    for n,p in ipairs(floors) do
+        map[p[2]][p[1]]=n<=3 and "*" or n<=10 and "!" or n<=16 and "~" or "."
+    end
+    map[2][2]=">"
+    x,y,oil,relics,turn,ending=2,2,190,0,0,false
+    msg="The gate closes. Bring three relics back to the stairs."
+end
+local function step(d)
+    local i,j=x+d[1],y+d[2]
+    local tile=map[j][i]
+    if tile=="#" then msg="A stone wall blocks the way.";return false end
+    x,y,turn,oil=i,j,turn+1,oil-1
+    msg="Water drips somewhere in the dark."
+    if tile=="*" then
+        relics=relics+1;map[y][x]="."
+        msg=relics==3 and "The last relic hums. Back to the stairs!" or "A relic! Its edge glows in the lamplight."
+    elseif tile=="!" then oil=oil+20;map[y][x]=".";msg="Lamp oil. 20 more steps of light."
+    elseif tile=="~" then oil=oil-4;msg="Cold mist eats four extra drops of oil."
+    elseif tile==">" then
+        if relics==3 then ending=true;msg="You escaped with all three relics in "..turn.." steps!"
+        else msg="The stairs are sealed. Find "..(3-relics).." more." end
+    end
+    if oil<=0 and not ending then ending=true;msg="Your lantern goes out. The vault keeps its secrets." end
+    return not ending
+end
+local function draw()
+    io.write("\27[0m\27[H\27[2J\n    ",yellow,"L A N T E R N   V A U L T",off,
+             "       Relics  ",relics," / 3       Oil  ",oil<36 and red or green,math.max(oil,0),off,"       Steps  ",turn,"\n\n")
+    local key={[2]=cyan.."THE UNDERCROFT"..off,[4]="@   You",[5]=yellow.."*   Relic"..off,
+        [6]=green.."!   Lamp oil  +20"..off,[7]=cyan..">   Stairs at the entrance"..off,
+        [8]=red.."~   Mist  -4 extra"..off,[10]="Recover all three relics.",
+        [11]="Return to the stairs at the top left.",[13]="Try a route like dds."}
+    local color={["*"]=yellow,["!"]=green,["~"]=red,[">"]=cyan,["#"]="\27[36m",["@"]=yellow}
+    for j=1,H do
+        io.write("    ")
+        for i=1,W do
+            if (x-i)^2+(y-j)^2<=14 then seen[j][i]=true end
+            local c=i==x and j==y and "@" or seen[j][i] and map[j][i] or " "
+            if c==" " then io.write("  ") else io.write(color[c] or off,c,c=="#" and "#" or " ",off) end
+        end
+        io.write("       ",key[j] or "","\n")
+    end
+    io.write("\n    ",yellow,msg,off,"\n\n    ",cyan,"W A S D",off," move then Enter      r new vault      q quit\n\n    > ");io.flush()
+end
+math.randomseed()
+new()
+while true do
+    draw()
+    local cmd=io.read("l");if not cmd then break end
+    cmd=cmd:lower()
+    if cmd=="q" then break
+    elseif cmd=="r" then new()
+    elseif not ending and cmd:match("^[wasd]+$") then
+        for k in cmd:gmatch(".") do if not step(dirs[k]) then break end end
+    elseif not ending then msg="Use w up, a left, s down, d right. Press Enter to move." end
+end

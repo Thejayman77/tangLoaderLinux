@@ -1,0 +1,72 @@
+file	from	commit	path	note
+JSJ-DOSPGA-1.0/gowin/usb/rtl/usb_control_transfer.v	JSJ-DOSPGA-1.0	f708fd365c6b	gowin/usb/rtl/usb_control_transfer.v	head
+JSJ-DOSPGA-1.0/gowin/usb/rtl/usb_descriptor_probe.v	JSJ-DOSPGA-1.0	691f91a4b766	gowin/usb/rtl/usb_descriptor_probe.v	head
+JSJ-DOSPGA-1.0/gowin/usb/rtl/usb_host_probe.v	JSJ-DOSPGA-1.0	4d68ebca8bdf	gowin/usb/rtl/usb_host_probe.v	head
+JSJ-DOSPGA-1.0/gowin/usb/rtl/usb_hub_probe.v	JSJ-DOSPGA-1.0	4d68ebca8bdf	gowin/usb/rtl/usb_hub_probe.v	Linux direct detach change on this base
+JSJ-DOSPGA-1.0/gowin/usb/rtl/usb_keyboard_enum.v	JSJ-DOSPGA-1.0	a4db5082f53e	gowin/usb/rtl/usb_keyboard_enum.v	head
+JSJ-DOSPGA-1.0/gowin/usb/rtl/usb_keyboard_merge.v	JSJ-DOSPGA-1.0	a4db5082f53e	gowin/usb/rtl/usb_keyboard_merge.v	head
+JSJ-DOSPGA-1.0/gowin/usb/rtl/usb_legacy_keyboard.v	JSJ-DOSPGA-1.0	4ccd5d672973	gowin/usb/rtl/usb_legacy_keyboard.v	head
+JSJ-DOSPGA-1.0/gowin/usb/rtl/usb_legacy_mouse.v	JSJ-DOSPGA-1.0	ad762ad376cd	gowin/usb/rtl/usb_legacy_mouse.v	head
+JSJ-DOSPGA-1.0/gowin/usb/rtl/usb_mouse_cdc.v	JSJ-DOSPGA-1.0	797074462edb	gowin/usb/rtl/usb_mouse_cdc.v	head
+JSJ-DOSPGA-1.0/gowin/usb/rtl/usb_msc_descriptor.v	JSJ-DOSPGA-1.0	a12d819ea417	gowin/usb/rtl/usb_msc_descriptor.v	head
+JSJ-DOSPGA-1.0/gowin/usb/rtl/usb_pin_trace.v	JSJ-DOSPGA-1.0	bab7ffd98183	gowin/usb/rtl/usb_pin_trace.v	head
+JSJ-DOSPGA-1.0/gowin/usb/rtl/usb_probe_core.v	JSJ-DOSPGA-1.0	fba6f795926a	gowin/usb/rtl/usb_probe_core.v	Linux direct detach change on this base
+JSJ-DOSPGA-1.0/gowin/usb/rtl/usb_reg_io.v	JSJ-DOSPGA-1.0	ae4a3218c34f	gowin/usb/rtl/usb_reg_io.v	head
+JSJ-DOSPGA-1.0/gowin/usb/rtl/usb_report_cdc.v	JSJ-DOSPGA-1.0	787c12f61446	gowin/usb/rtl/usb_report_cdc.v	head
+JSJ-DOSPGA-1.0/gowin/usb/rtl/usb_storage_cpu.v	JSJ-DOSPGA-1.0	87df18f038bc	gowin/usb/rtl/usb_storage_cpu.v	head
+JSJ-DOSPGA-1.0/gowin/usb/rtl/usb_storage_mailbox.v	JSJ-DOSPGA-1.0	da8e5ec5b413	gowin/usb/rtl/usb_storage_mailbox.v	head
+JSJ-DOSPGA-1.0/gowin/usb/rtl/usb_storage_packet.v	JSJ-DOSPGA-1.0	a1baf9415f71	gowin/usb/rtl/usb_storage_packet.v	head
+JSJ-DOSPGA-1.0/gowin/usb/rtl/usbh_fifo_bram.v	JSJ-DOSPGA-1.0	9e33d36f3076	gowin/usb/rtl/usbh_fifo_bram.v	head
+JSJ-DOSPGA-1.0/gowin/usb/vendor/host/usbh_crc16.v	JSJ-DOSPGA-1.0	ae4a3218c34f	gowin/usb/vendor/host/usbh_crc16.v	head
+JSJ-DOSPGA-1.0/gowin/usb/vendor/host/usbh_crc5.v	JSJ-DOSPGA-1.0	ae4a3218c34f	gowin/usb/vendor/host/usbh_crc5.v	head
+JSJ-DOSPGA-1.0/gowin/usb/vendor/host/usbh_fifo.v	JSJ-DOSPGA-1.0	ae4a3218c34f	gowin/usb/vendor/host/usbh_fifo.v	head
+JSJ-DOSPGA-1.0/gowin/usb/vendor/host/usbh_host.v	JSJ-DOSPGA-1.0	c306fae17958	gowin/usb/vendor/host/usbh_host.v	head
+JSJ-DOSPGA-1.0/gowin/usb/vendor/host/usbh_host_defs.v	JSJ-DOSPGA-1.0	ae4a3218c34f	gowin/usb/vendor/host/usbh_host_defs.v	head
+JSJ-DOSPGA-1.0/gowin/usb/vendor/host/usbh_sie.v	JSJ-DOSPGA-1.0	c306fae17958	gowin/usb/vendor/host/usbh_sie.v	head
+JSJ-DOSPGA-1.0/gowin/usb/vendor/phy/usb_fs_phy.v	JSJ-DOSPGA-1.0	6c8f06558f64	gowin/usb/vendor/phy/usb_fs_phy.v	head
+JSJ-DOSPGA-1.0/gowin/usb/vendor/phy/usb_transceiver.v	JSJ-DOSPGA-1.0	ae4a3218c34f	gowin/usb/vendor/phy/usb_transceiver.v	head
+project/VexRiscvLitexSmpCluster_Cc1_Iw32Is4096Iy1_Dw32Ds4096Dy1_ITs4DTs4_Ood_Wm.v	project	-	-	generated or patched project file
+project/defines.v.in	project	-	-	build.sh writes defines.v from it
+project/session.cst	project	-	-	generated or patched project file
+project/sipeed_tang_nano_20k.v	project	-	-	generated or patched project file
+project/sipeed_tang_nano_20k_mem.init	project	-	-	generated or patched project file
+project/sipeed_tang_nano_20k_rom.init	project	-	-	generated or patched project file
+project/sipeed_tang_nano_20k_sram.init	project	-	-	generated or patched project file
+project/term.sdc	project	-	-	generated or patched project file
+project/top.v	project	-	-	generated or patched project file
+shell/tl_shell.v	tangLoader	9857d20 + tools/fabric.py + tools/card_shell.py	fabric/shell/tl_shell.v	derived
+tangLoader/fabric/hotkeys/tl_hotkeys.v	tangLoader	9857d20	fabric/hotkeys/tl_hotkeys.v	head
+tangLoader/fabric/osd/font8x16.hex	tangLoader	9857d20	fabric/osd/font8x16.hex	head
+tangLoader/fabric/osd/tl_osd.v	tangLoader	9857d20 + tools/fabric.py	fabric/osd/tl_osd.v	head
+tangLoader/fabric/reset/tl_reset.v	tangLoader	9857d20	fabric/reset/tl_reset.v	head
+tangLoader/fabric/video/gw_hdmi_tx.sv	tangLoader	9857d20 + tools/fabric.py	fabric/video/gw_hdmi_tx.sv	head
+tangLoader/fabric/video/hdmi/audio_clock_regeneration_packet.sv	tangLoader	9857d20	fabric/video/hdmi/audio_clock_regeneration_packet.sv	head
+tangLoader/fabric/video/hdmi/audio_info_frame.sv	tangLoader	9857d20	fabric/video/hdmi/audio_info_frame.sv	head
+tangLoader/fabric/video/hdmi/audio_sample_packet.sv	tangLoader	9857d20	fabric/video/hdmi/audio_sample_packet.sv	head
+tangLoader/fabric/video/hdmi/auxiliary_video_information_info_frame.sv	tangLoader	9857d20	fabric/video/hdmi/auxiliary_video_information_info_frame.sv	head
+tangLoader/fabric/video/hdmi/packet_assembler.sv	tangLoader	9857d20	fabric/video/hdmi/packet_assembler.sv	head
+tangLoader/fabric/video/hdmi/packet_picker.sv	tangLoader	9857d20	fabric/video/hdmi/packet_picker.sv	head
+tangLoader/fabric/video/hdmi/source_product_description_info_frame.sv	tangLoader	9857d20	fabric/video/hdmi/source_product_description_info_frame.sv	head
+tangLoader/fabric/video/hdmi/tmds_channel.sv	tangLoader	9857d20	fabric/video/hdmi/tmds_channel.sv	head
+tangLoader/fabric/video/hdmi_audio.tcl	tangLoader	9857d20	fabric/video/hdmi_audio.tcl	nested Tcl
+tangLoader/fabric/video/tl_hdmi_inputs.sv	tangLoader	9857d20	fabric/video/tl_hdmi_inputs.sv	head
+tangLoaderLinux/rtl/ansi_palette.v	tangLoaderLinux	34164cd0b5f6	rtl/ansi_palette.v	head
+tangLoaderLinux/rtl/boot_sha.v	tangLoaderLinux	7da7cf90363a	rtl/boot_sha.v	head
+tangLoaderLinux/rtl/boot_stream.v	tangLoaderLinux	7da7cf90363a	rtl/boot_stream.v	head
+tangLoaderLinux/rtl/card_identity.sv	tangLoaderLinux	7da7cf90363a	rtl/card_identity.sv	head
+tangLoaderLinux/rtl/card_mailbox.sv	tangLoaderLinux	7da7cf90363a	rtl/card_mailbox.sv	head
+tangLoaderLinux/rtl/card_port.sv	tangLoaderLinux	7da7cf90363a	rtl/card_port.sv	head
+tangLoaderLinux/rtl/card_ro.sv	tangLoaderLinux	7da7cf90363a	rtl/card_ro.sv	head
+tangLoaderLinux/rtl/card_session.sv	tangLoaderLinux	7da7cf90363a	rtl/card_session.sv	head
+tangLoaderLinux/rtl/card_setup.sv	tangLoaderLinux	7da7cf90363a	rtl/card_setup.sv	head
+tangLoaderLinux/rtl/dos_usb.v	tangLoaderLinux	34164cd0b5f6	rtl/dos_usb.v	Linux direct detach change on this base
+tangLoaderLinux/rtl/guest_reset.v	tangLoaderLinux	7da7cf90363a	rtl/guest_reset.v	head
+tangLoaderLinux/rtl/history.v	tangLoaderLinux	7da7cf90363a	rtl/history.v	head
+tangLoaderLinux/rtl/keyboard.v	tangLoaderLinux	7da7cf90363a	rtl/keyboard.v	head
+tangLoaderLinux/rtl/l1_data.v	tangLoaderLinux	7da7cf90363a	rtl/l1_data.v	head
+tangLoaderLinux/rtl/net_port.sv	tangLoaderLinux	7da7cf90363a	rtl/net_port.sv	head
+tangLoaderLinux/rtl/net_window.sv	tangLoaderLinux	7da7cf90363a	rtl/net_window.sv	head
+tangLoaderLinux/rtl/sdr_bit.v	tangLoaderLinux	7da7cf90363a	rtl/sdr_bit.v	head
+tangLoaderLinux/rtl/terminal.v	tangLoaderLinux	34164cd0b5f6	rtl/terminal.v	head
+tangLoaderLinux/rtl/usb_keys.sv	tangLoaderLinux	34164cd0b5f6	rtl/usb_keys.sv	head
+tangLoaderLinux/rtl/usb_window.sv	tangLoaderLinux	34164cd0b5f6	rtl/usb_window.sv	head

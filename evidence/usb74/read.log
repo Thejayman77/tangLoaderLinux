@@ -1,0 +1,6 @@
+usb73/port4 {'storage_faults': 0, 'first_fault': '', 'usb_read': [40, 1265126, 656238, 285092, 323796, 3]}
+usb73/linux-usb73g {'storage_faults': 0, 'first_fault': '', 'sample': 2, 'geometry': 'mbr=0 type=ee slots=00,00,00 start=1 size=4294967295', 'usb_read': [0, 0, 0, 0, 0, 0]}
+usb73/linux-usb74g {'storage_faults': 1, 'first_fault': 'op=28 stage=data naks=0 elapsed_ms=34 at=128 rc=4 pid=00 n=0 tog=1 tries=3 response', 'sample': 3, 'geometry': ' H:92,34,60948446,2,128,128,601256106', 'usb_read': [0, 0, 0, 0, 0, 0]}
+port 4: USB storage (read only) lost (port disabled): setting it up again
+
+usb74/result {'storage_faults': 0, 'first_fault': '', 'sample': 4, 'geometry': 'gpt=1 first=2048 length=60944384 ms=1630 valid=1 boot11_47=000220d00b0200000000f800003f00ff000008000000f0a103183a00000000000002000000', 'usb_read': [0, 0, 0, 0, 0, 0]}

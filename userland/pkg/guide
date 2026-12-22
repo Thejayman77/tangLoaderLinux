@@ -1,0 +1,10 @@
+echo '  pkg list           Browse offline packages. Try pkg install cal, then cal.'
+echo '  pkg verify cal     Check a command. Use pkg remove cal to uninstall it.'
+if [ -x /usr/tl59/web ]; then
+    echo '  web                Text browser. Type 2 for IANA, g example.com to browse, q to quit.'
+fi
+echo '  center             Application Center. Browse and manage SD packages.'
+echo '  bbs                Telnet BBS terminal. Install with pkg install bbs.'
+echo '  news               Text newsgroups. Install with pkg install news.'
+echo '  desk and share     Desktop and network files. Install with pkg.'
+echo '  vault and haul     Dungeon exploration and space trading. Install with pkg.'

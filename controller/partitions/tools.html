@@ -1,0 +1,144 @@
+    <p>Save the partition table above first. The metadata archive also covers DOS boot records, both FATs and the root directory. File contents are excluded.</p>
+    <button type="button" id="metaSave">Back up card metadata</button>
+    <a id="metaFile" hidden download="dos.tlmd">Save DOS metadata</a>
+    <p><label>Choose the saved metadata archive <input id="metaInput" type="file" accept=".tlmd"></label></p>
+    <button type="button" id="metaCheck">Verify archive and scan edges</button>
+    <progress id="metaProgress" hidden max="4096"></progress>
+    <p role="status" id="metaStatus"></p>
+    <pre id="edgeDetails" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
+    <div id="metaActions" hidden>
+      <button type="button" id="jobCheck">Check last card operation</button>
+      <p>To repair DOS, select the latest archive verified on this loader above. A changed root or FSInfo blocks repair. Keep power connected.</p>
+      <button type="button" id="repairDos">Repair DOS metadata</button>
+      <label>Original 512-byte MBR <input type="file" id="mbrFile"></label>
+      <p id="unknownData" hidden><label><input type="checkbox" id="acceptData"> I accept that existing data in this space may be lost.</label></p>
+      <button type="button" id="makeLinux" disabled>Create 16 GiB Linux partition</button>
+      <button type="button" id="undoLinux">Restore original MBR</button>
+    </div>
+    <script>
+    (()=>{
+      const by=id=>document.getElementById(id);
+      const status=by('metaStatus'),bar=by('metaProgress'),link=by('metaFile');
+      const enabled=WRITE_ENABLED;
+      by('metaActions').hidden=!enabled;
+      if(!enabled)by('metaActions').before?.(by('jobCheck'));
+      const call=(op,body)=>apiFetch('/api/sd-tools?'+op,{method:'POST',body});
+      function showEdges(edges){
+        by('edgeDetails').textContent=edges.map((e,i)=>{
+          const lbas=e.lbas.slice(0,e.other);
+          const samples=e.hex.slice(0,e.other).map((hex,j)=>'LBA '+lbas[j]+'  '+hex);
+          return [(i?'Last':'First')+' MiB   '+e.zero+' zero   '+e.ff+' FF   '+e.other+' other',
+            ...(lbas.length?['First other sectors  '+lbas.join(', ')]:[]),...samples].join('\n');
+        }).join('\n\n');
+      }
+      const readJob=async()=> (await apiFetch('/api/sd-job',{method:'GET',cache:'no-store'})).json();
+      const wait=()=>new Promise(resolve=>setTimeout(resolve,750));
+      async function follow(id,boot){
+        for(let tries=0;tries<300;tries++){
+          let j;
+          try{j=await readJob();}catch{await wait();continue;}
+          if(j.boot!==boot){status.textContent='Unknown outcome. Controller restarted. Inspect the card.';return;}
+          if(j.id!==id){
+            if(j.next===id && tries<6){await wait();continue;}
+            status.textContent='Cannot confirm this job. Inspect the card before continuing.';
+            return;
+          }
+          status.textContent=j.state+' — '+j.msg;
+          if(j.state!=='running')return;
+          await wait();
+        }
+        status.textContent='Status unavailable. Check job status before continuing.';
+      }
+      by('jobCheck').onclick=async()=>{
+        try{const j=await readJob();await follow(j.id,j.boot);}
+        catch{status.textContent='Status unavailable. Inspect before continuing.';}
+      };
+      async function submit(op,body){
+        const prior=await readJob();
+        if(prior.state==='running' || prior.inspect){status.textContent=prior.msg;return;}
+        const id=prior.next;
+        try{await call(op+'&id='+id,body);}catch{/* Query the same job, never resubmit. */}
+        await follow(id,prior.boot);
+      }
+      let data=false;
+      function reset(){
+        by('makeLinux').disabled=true;
+        by('unknownData').hidden=true;
+        by('acceptData').checked=false;
+        bar.hidden=true;
+      }
+      function action(id,fn){
+        by(id).onclick=async()=>{
+          const buttons=['metaSave','metaCheck','makeLinux','undoLinux','repairDos'].map(by);
+          const old=buttons.map(b=>b.disabled);
+          buttons.forEach(b=>b.disabled=true);
+          let ready=false;
+          try{ready=await fn();}
+          catch(e){status.textContent=e.message+' Inspect before continuing.';}
+          finally{
+            buttons.forEach((b,i)=>b.disabled=old[i]);
+            by('makeLinux').disabled=!ready;
+            bar.hidden=true;
+          }
+        };
+      }
+      action('metaSave',async()=>{
+        reset();
+        if(link.href)URL.revokeObjectURL(link.href);
+        link.hidden=true;
+        by('edgeDetails').textContent='';
+        bar.hidden=false; bar.removeAttribute('value');
+        status.textContent='Backing up DOS metadata. Allow about 75 seconds on Unit 1. The menu may pause.';
+        const r=await call('backup');
+        if(!r.ok)throw Error('Backup failed.');
+        const blob=await r.blob();
+        const head=new DataView(await blob.slice(0,32).arrayBuffer());
+        if(head.byteLength!==32 || head.getUint32(28,true)*548+32!==blob.size)throw Error('Incomplete archive.');
+        link.href=URL.createObjectURL(blob);link.hidden=false;
+        status.textContent='Save the archive, then select it below to compare every byte.';
+      });
+      action('metaCheck',async()=>{
+        reset();
+        const f=by('metaInput').files[0];
+        if(!f)throw Error('Choose your saved archive.');
+        status.textContent='Comparing archive…';
+        const verified=await (await call('verify',f)).json();
+        if(!verified.ok)throw Error('Archive did not match.');
+        if(verified.scan===false){status.textContent='Archive verified. No partition change proposed.';return false;}
+        bar.hidden=false;
+        for(let i=0;i<4096;i+=128){
+          bar.value=i;
+          status.textContent='Checking first and last MiB • '+Math.floor(i*100/4096)+'%';
+          const step=await (await call('scan='+i)).json();
+          if(!step.ok || step.next!==i+128)throw Error(step.msg||'Scan stopped.');
+          data=step.nonzero;
+          showEdges(step.edges);
+        }
+        by('unknownData').hidden=!data;
+        status.textContent=(data?'Nonzero sectors found. Review both edges.':'Both edges read as zero.')+' The interior was not scanned.'+(enabled?'':' Read-only trial complete.');
+        return enabled;
+      });
+      action('repairDos',async()=>{
+        if(!enabled)return;
+        const file=by('metaInput').files[0];
+        if(!file)throw Error('Select the verified metadata archive.');
+        if(prompt('Repair damaged DOS metadata from this archive. Type REPAIR DOS to confirm.')!=='REPAIR DOS')return false;
+        reset();
+        status.textContent='Checking and repairing DOS metadata. Keep power connected.';
+        await submit('REPAIR-DOS',file);
+      });
+      for(const restore of [true,false])action(restore?'undoLinux':'makeLinux',async()=>{
+        if(!enabled)return;
+        const f=by('mbrFile').files[0];
+        if(!f || f.size!==512){status.textContent='Choose the original 512-byte MBR.';return !restore;}
+        if(!restore && data && !by('acceptData').checked){status.textContent='Review the existing data warning before creating the partition.';return true;}
+        const phrase=restore?'RESTORE ORIGINAL':'CREATE LINUX';
+        const message=restore?'This removes the Linux partition entry. Its data stays on the card. You can add the entry back.':'Add Linux in slot 3. This changes sector zero and leaves the new partition unformatted.';
+        if(prompt(message+' Type '+phrase+' to confirm.')!==phrase)return false;
+        reset();
+        status.textContent='Checking card and partition table. Keep power connected.';
+        const payload=restore?f:new Blob([f,by('metaInput').files[0]]);
+        await submit(restore?'RESTORE-ORIGINAL':data?'CREATE-WITH-DATA':'CREATE-16-GIB',payload);
+      });
+    })();
+    </script>

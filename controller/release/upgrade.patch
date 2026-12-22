@@ -1,0 +1,161 @@
+diff --git a/main/linux_identity.h b/main/linux_identity.h
+index e03b134..2b861c0 100644
+--- a/main/linux_identity.h
++++ b/main/linux_identity.h
+@@ -11,21 +11,26 @@
+ /* Only provisioning may create this file. Never learn pins from launch media.
+  * TLID v1, reserved zero bytes, CID, ext4 UUID, little-endian CRC32.
+  * The trusted boundary is the controller store. CRC detects damaged records. */
+-static inline bool linux_identity(uint8_t cid[16], uint8_t uuid[16])
++static inline uint32_t linux_id_crc(const uint8_t *record)
+ {
+-    uint8_t record[45];
+-    FILE *fp = fopen(LINUX_ID_PATH, "rb");
+-    if (!fp) return false;
+-    size_t n = fread(record, 1, sizeof record, fp);
+-    bool exact = n == 44 && feof(fp) && !ferror(fp);
+-    if (fclose(fp) || !exact || memcmp(record, "TLID\1\0\0\0", 8)) return false;
+     uint32_t crc = UINT32_MAX;
+     for (unsigned i = 0; i < 40; ++i) {
+         crc ^= record[i];
+         for (int bit = 0; bit < 8; ++bit)
+             crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0);
+     }
+-    crc = ~crc;
++    return ~crc;
++}
++
++static inline bool linux_read_identity(const char *path, uint8_t cid[16], uint8_t uuid[16])
++{
++    uint8_t record[45];
++    FILE *fp = fopen(path, "rb");
++    if (!fp) return false;
++    size_t n = fread(record, 1, sizeof record, fp);
++    bool exact = n == 44 && feof(fp) && !ferror(fp);
++    if (fclose(fp) || !exact || memcmp(record, "TLID\1\0\0\0", 8)) return false;
++    uint32_t crc = linux_id_crc(record);
+     for (unsigned i = 0; i < 4; ++i)
+         if (record[40+i] != (uint8_t)(crc >> (8*i))) return false;
+     for (unsigned off = 8; off <= 24; off += 16) {
+@@ -40,3 +45,8 @@ static inline bool linux_identity(uint8_t cid[16], uint8_t uuid[16])
+     memcpy(uuid, record+24, 16);
+     return true;
+ }
++
++static inline bool linux_identity(uint8_t cid[16], uint8_t uuid[16])
++{
++    return linux_read_identity(LINUX_ID_PATH, cid, uuid);
++}
+diff --git a/main/linux_provision.h b/main/linux_provision.h
+new file mode 100644
+index 0000000..209659a
+--- /dev/null
++++ b/main/linux_provision.h
+@@ -0,0 +1,37 @@
++#pragma once
++#include "linux_identity.h"
++#include <errno.h>
++#include <fcntl.h>
++#include <unistd.h>
++
++/* Called only during single-threaded startup, before link, web and menu.
++ * Never replace a different or damaged record. No SD I/O here. */
++static inline bool linux_id_equal(const char *path, const uint8_t pins[32])
++{
++    uint8_t cid[16], uuid[16];
++    return linux_read_identity(path, cid, uuid) &&
++           !memcmp(cid, pins, 16) && !memcmp(uuid, pins+16, 16);
++}
++
++static inline bool linux_provision(const uint8_t pins[32])
++{
++    const char *tmp = LINUX_ID_PATH ".tmp";
++    int old = open(LINUX_ID_PATH, O_RDONLY);
++    if (old >= 0)
++        return close(old) == 0 && linux_id_equal(LINUX_ID_PATH, pins);
++    if (errno != ENOENT) return false;
++    if (unlink(tmp) && errno != ENOENT) return false;
++    uint8_t record[44] = {'T','L','I','D',1};
++    memcpy(record+8, pins, 32);
++    uint32_t crc = linux_id_crc(record);
++    for (unsigned i = 0; i < 4; ++i)
++        record[40+i] = (uint8_t)(crc >> (8*i));
++    int fd = open(tmp, O_CREAT | O_EXCL | O_WRONLY, 0600);
++    if (fd < 0) return false;
++    bool ok = write(fd, record, sizeof record) == (ssize_t)sizeof record && fsync(fd) == 0;
++    if (close(fd) || !ok || !linux_id_equal(tmp, pins) || rename(tmp, LINUX_ID_PATH)) {
++        unlink(tmp);
++        return false;
++    }
++    return linux_id_equal(LINUX_ID_PATH, pins);
++}
+diff --git a/main/linux_slot.h b/main/linux_slot.h
+index 073da6e..0bf3b7a 100644
+--- a/main/linux_slot.h
++++ b/main/linux_slot.h
+@@ -2,5 +2,7 @@
+ #include "storage.h"
+ static inline bool linux_slot(int id, const core_header_t *h)
+ {
+-    return id==14 && h->data_crc32==1256769638u && h->usercode==8595u;
++    return id > 0 && id <= CORE_ID_MAX && h && h->magic == CORE_MAGIC &&
++           h->data_len == 907418u && h->data_crc32 == 0x4ae8c866u &&
++           h->usercode == 0x2193u;
+ }
+diff --git a/main/linux_upgrade.h b/main/linux_upgrade.h
+new file mode 100644
+index 0000000..38d0ad2
+--- /dev/null
++++ b/main/linux_upgrade.h
+@@ -0,0 +1,4 @@
++#pragma once
++/* Generic builds never import a legacy identity. A private migration
++ * build substitutes a header with the original trusted pins. */
++static inline void linux_upgrade_boot(bool ready) { (void)ready; }
+diff --git a/main/main.c b/main/main.c
+index c74149a..8c78ddb 100644
+--- a/main/main.c
++++ b/main/main.c
+@@ -1,4 +1,6 @@
+ #include "lease.h"
++#include "linux_upgrade.h"
++#include "journal.h"
+ /* tangLoader firmware: Tang Nano 20K core manager on an ESP32-S3 (was ESP32-C3).
+  *
+  * The JTAG lines are shared with the Nano 20K's BL616. In standalone use the
+@@ -632,6 +634,7 @@ void app_main(void)
+     bool mounted=storage_init();
+     lease_boot(mounted);
+     journal_boot(mounted);
++    linux_upgrade_boot(mounted && !journal_pending() && !lease_active());
+     link_init();
+     net_init();
+     web_start();
+diff --git a/main/menu.c b/main/menu.c
+index d516851..c43d4e6 100644
+--- a/main/menu.c
++++ b/main/menu.c
+@@ -1419,9 +1419,7 @@ static bool launch(int id, const char *p, int slot)
+         return false;
+     }
+     reload_count = 0;
+-    snprintf(s_last_rom, sizeof s_last_rom, "%s",
+-             id==14 && !strcasecmp(p,"0:/ROMS/ARCADE/INSTALL.TLX") ?
+-             "0:/ROMS/ARCADE/TLRW.TLX" : p);
++    snprintf(s_last_rom, sizeof s_last_rom, "%s", p);
+     int hw = storage_hwid_from_launch(loaded, ok, card_launch_core_id());
+     if (hw >= 0) storage_hwid_note(id, hw); /* this stored core is that hardware core (save-state files name it) */
+     if (ok && slot >= 0) { /* pause, load, let go (as the web page does) */
+diff --git a/main/ops.c b/main/ops.c
+index d44e864..d9cf3a0 100644
+--- a/main/ops.c
++++ b/main/ops.c
+@@ -273,7 +273,7 @@ static bool load_impl(int id, bool force, char *msg, size_t n, bool recovery, bo
+         ok = gw_load_core(id, jtag_backend() == &jtag_usb_backend);
+         core_header_t lh;
+         linux_gen=s_gen;
+-        pinned_load=ok && id==14 && storage_header(id,&lh) &&
++        pinned_load=ok && storage_header(id,&lh) &&
+            linux_slot(id, &lh);
+         snprintf(msg, n, ok ? "core %d running from SRAM" : "load of core %d failed (see console)", id);
+     }

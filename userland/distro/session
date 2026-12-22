@@ -1,0 +1,11 @@
+#!/bin/sh
+export TERM=tl128 HOME=/root LINES=32 COLUMNS=128
+export PATH=/sbin:/usr/sbin:/bin:/usr/bin EDITOR=nano PAGER=less
+export PS1='\w # '
+if [ -r /usr/tl59/lil/color-profile ]; then
+    export ENV=/usr/tl59/lil/color-profile
+fi
+stty rows 32 cols 128
+cd /root || exit 1
+echo 'tangUX    /root on SD    /tmp in RAM    Type guide for commands'
+exec /bin/sh -i

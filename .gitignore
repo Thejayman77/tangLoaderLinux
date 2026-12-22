@@ -1,0 +1,15 @@
+.work/
+*.fs
+__pycache__/
+# Local hardware captures, SD metadata, build outputs and credentials
+/evidence/
+.DS_Store
+*.py[cod]
+*.key
+dev_key.h
+.env
+*.pem
+*.bin
+*.tlx
+*.tlc
+obj_dir/

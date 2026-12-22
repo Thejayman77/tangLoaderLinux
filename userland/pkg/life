@@ -1,0 +1,31 @@
+#!/usr/tl59/lua
+-- Conway's Life on a torus. A fixed seed makes runs comparable.
+local steps = math.tointeger(arg[1] or "60")
+if not steps or steps < 1 or steps > 10000 or #arg>1 then
+    io.stderr:write("Usage: life [1..10000 generations]\n")
+    os.exit(1)
+end
+local w,h=72,24
+local a,b,row={}, {}, {}
+math.randomseed(2026,12)
+for i=0,w*h-1 do a[i]=math.random(5)==1 and 1 or 0 end
+io.write("\27[H\27[2J")
+for gen=1,steps do
+    local count=0
+    io.write("\27[H")
+    for y=0,h-1 do
+        local u,m,d=(y+h-1)%h*w,y*w,(y+1)%h*w
+        for x=0,w-1 do
+            local l,r=(x+w-1)%w,(x+1)%w
+            local n=a[u+l]+a[u+x]+a[u+r]+a[m+l]+a[m+r]+a[d+l]+a[d+x]+a[d+r]
+            local cell=a[m+x]
+            b[m+x]=(n==3 or n==2 and cell==1) and 1 or 0
+            count=count+cell
+            row[x+1]=cell==1 and "O" or " "
+        end
+        io.write("|",table.concat(row),"|\n")
+    end
+    io.write(("  LIFE   Generation %5d / %d    Cells %4d    Ctrl+C to quit\n"):format(gen,steps,count))
+    io.flush()
+    a,b=b,a
+end

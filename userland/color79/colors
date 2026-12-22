@@ -1,0 +1,12 @@
+#!/usr/tl59/sh
+printf '\033[0m\n  \033[1;36mlil\033[1;32mLinux\033[0m   /   ANSI palette\n\n'
+for base in 40 100; do
+    printf '  '
+    for i in 0 1 2 3 4 5 6 7; do
+        ink=30
+        case "$base.$i" in 40.0|40.1|40.4|40.5|100.0) ink=97 ;; esac
+        printf '\033[%d;%dm   %3d   \033[0m' "$ink" "$((base+i))" "$((base+i))"
+    done
+    printf '\n'
+done
+printf '\n  \033[1;34mDirectory\033[m   \033[1;32mExecutable\033[m   \033[1;36mSymlink\033[m   \033[1;33mWarning\033[m   \033[1;31mError\033[m   \033[7m Reverse \033[m\n\n'

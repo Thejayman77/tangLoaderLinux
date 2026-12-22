@@ -1,0 +1,80 @@
+#!/bin/sh
+set -u
+drive=/sys/class/net/tl0/drive
+disk=/sys/block/tlusb
+dir=/mnt/usb
+die() { echo "$*" >&2; exit 1; }
+mounted() { grep -q "^/dev/tlusb[0-9]* " /proc/mounts; }
+ours() { grep -q "^/dev/tlusb[0-9]* $dir vfat r[ow]," /proc/mounts; }
+detach() {
+    mounted && die "USB still mounted. Leave the directory and close open files."
+    if [ -d "$disk" ]; then
+        echo detach > "$drive" || die "USB error. Writes may be incomplete. Check the stick before reuse."
+    fi
+    [ ! -d "$disk" ] || die "Device still attached."
+}
+case "${1:-status}" in
+status)
+    if [ -d "$disk" ]; then
+        mounted && grep '^/dev/tlusb' /proc/mounts || echo 'USB disk detected, unmounted.'
+    else
+        echo 'No USB disk attached to Linux. Try usb mount.'
+    fi
+    [ ! -r "${drive}_stats" ] || cat "${drive}_stats"
+    ;;
+mount)
+    case "$#:${2:-}" in
+        1:) scan=scan; ro=1; label=read-only; opts=ro,tl_fastdir ;;
+        2:rw) scan=scan-rw; ro=0; label=read-write; opts=rw,sync ;;
+        *) die "Usage: usb mount [rw]" ;;
+    esac
+    [ -w "$drive" ] || die "USB storage unavailable on this kernel."
+    if ours; then
+        grep -q " $dir vfat ${opts%%,*}," /proc/mounts || die "Run cd and usb eject before changing mode."
+        echo "Already mounted at $dir ($label)."
+        exit 0
+    fi
+    if mounted || grep -q " $dir " /proc/mounts; then die "Mount conflict. Check /proc/mounts."; fi
+    mkdir -p "$dir" || exit 1
+    if [ -d "$disk" ]; then detach; fi
+    dev=/dev/tlusb1
+    retry=$ro
+    while :; do
+        echo 'Scanning USB storage...'
+        echo mode 3 > "$drive" || die "Cannot select USB mode."
+        before=$(cat "$drive") || die "Cannot read USB statistics."
+        if ! echo "$scan" > "$drive"; then
+            [ "$ro" = 1 ] || die "Write scan failed. Check the stick and its single FAT32 partition."
+            die "USB scan failed. Reconnect the stick and try usb mount."
+        fi
+        [ "$(cat "$disk/ro")" = "$ro" ] || die "Unexpected USB disk mode."
+        # add_disk scans partitions synchronously only on the read-only disk.
+        # The drive counter includes only successful sector reads across scans.
+        [ "$ro" = 1 ] && [ ! -b /dev/tlusb1 ] || break
+        after=$(cat "$drive") || die "Cannot read USB statistics."
+        [ "$before" = "$after" ] || break
+        detach
+        [ "$retry" = 1 ] || die "USB first read failed twice. Reconnect the stick and try usb mount."
+        retry=0
+        echo "USB first read failed. Retrying once after port recovery..."
+        sleep 3
+    done
+    [ "$ro" = 1 ] && [ -b "$dev" ] || dev=/dev/tlusb
+    if ! mount -t vfat -o "$opts,nodev,nosuid,noexec" "$dev" "$dir"; then
+        detach
+        die "USB mount failed. Check the I/O messages above and the FAT32 volume."
+    fi
+    if ! grep -q "^$dev $dir vfat ${opts%%,*}," /proc/mounts; then
+        umount "$dir" || die "Unexpected mode. Leave stick attached."
+        detach
+        die "Requested USB mode unavailable."
+    fi
+    echo "Mounted $dev at $dir ($label)."
+    ;;
+eject)
+    if ours; then umount "$dir" || die "Busy. Run cd and close files before ejecting."; fi
+    detach
+    echo 'USB disk detached. Safe to unplug.'
+    ;;
+*) die 'Usage: usb mount [rw] | status | eject' ;;
+esac

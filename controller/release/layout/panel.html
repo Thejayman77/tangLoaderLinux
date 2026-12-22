@@ -1,0 +1,32 @@
+    <h3>Linux storage</h3>
+    <div class="sub">Preview a 16 GiB partition in unallocated space. This only reads the card. It does not check for old files in unused space.</div>
+    <button onclick="inspectLinuxCard(this)" type="button">Inspect SD card</button>
+    <pre id="cardLayout" role="status" style="white-space:pre-wrap"></pre>
+    <script>
+    async function inspectLinuxCard(button) {
+      const report = document.getElementById('cardLayout')
+      button.disabled = true
+      report.textContent = 'Reading partition table…'
+      try {
+        const response = await fetch('/api/linux-layout', {cache:'no-store'})
+        const data = await response.json()
+        if (!response.ok || !data.ok) throw new Error(data.msg || 'Inspection unavailable')
+        const size = n => (n / 2097152).toFixed(2) + ' GiB'
+        const range = (start, length) => 'sectors ' + start + '–' + (start + length - 1)
+        const lines = ['Card   ' + size(data.sectors)]
+        data.partitions.forEach(([type,start,length],i) => {
+          if (!type) return
+          const name = [11,12].includes(type) ? 'FAT32' : type === 131 ? 'Linux type' : '0x' + type.toString(16)
+          lines.push('Slot ' + (i+1) + '   ' + name + '   ' + size(length) + '   ' + range(start,length))
+        })
+        lines.push('',data.message)
+        if (data.start) lines.push('Proposed slot 3   ' + range(data.start,data.length))
+        else if (data.largest) lines.push('Largest usable gap   ' + data.largest + ' sectors')
+        report.textContent = lines.join('\n')
+      } catch (error) {
+        report.textContent = 'Inspection failed. ' + error.message
+      } finally {
+        button.disabled = false
+      }
+    }
+    </script>

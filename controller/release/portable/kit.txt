@@ -1,0 +1,35 @@
+Tang Linux rc67   |   Internal test kit
+
+This is an offline candidate for a fresh test setup. Keep Unit 1 on its
+installed build. The controller contains real partition-write functions.
+Do not publish this kit or flash it as a complete S3 factory image.
+
+Contents
+  controller/tangloader.bin   Isolated S3 application update
+  core/Linux.tlc              One Linux core, usercode 2193
+  sd/ROMS/LINUX/             Three required boot files on partition 1
+
+After hardware approval
+  1. Check SHA256SUMS from the extracted folder with shasum -a 256 -c SHA256SUMS.
+  2. Follow CARD-PREP.md on a fresh test card. Merge the contents of sd/
+     into FAT32 partition 1. Preserve any existing ROMS and LINUX folders.
+     Stop on filename conflicts. The path is required by this build.
+  3. Start with a working S3 loader and E601 menu in slot 0. Keep a known
+     rollback application. Update the S3 application and upload Linux.tlc
+     to one free non-menu slot. Leave the menu and boot flash in place.
+  4. Follow the inspection, backup and partition steps in CARD-PREP.md.
+     Never create over an existing slot 3. Recheck DOS after creation.
+  5. Select Linux on the TV, then Set up Linux. Confirm only if all data
+     in the target partition can be erased. Keep power connected through
+     installation and reboot. Keep all three TLX files on partition 1.
+  6. At the shell run guide. Save a file in /root, reboot and read it back.
+     Use F12 to exit and wait for the loader to finish saving.
+  7. Inspect again from the menu. Compare the slot 3 start with the
+     approved start and confirm the installed entry and DOS mount.
+
+For the first trial, capture the S3 serial output from before setup when
+available. Record the Linux launch immediately following INSTALL.TLX.
+TLU55.TLX with dirty=0 means direct boot. CHECK.TLX means maintenance
+ran first. Keep the active, dirty and installer flags for each launch.
+Compare the setup and identity LBA messages with the approved start.
+These messages precede the seal. Confirm success at the Linux prompt.

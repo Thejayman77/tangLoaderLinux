@@ -1,0 +1,23 @@
+#!/usr/tl59/lua
+local mem = {}
+for line in io.lines("/proc/meminfo") do
+    local key, value = line:match("^(%w+):%s+(%d+)")
+    if key then mem[key] = tonumber(value) end
+end
+local function first(path)
+    local f = assert(io.open(path))
+    local line = f:read("l")
+    f:close()
+    return line
+end
+local t = math.floor(tonumber(first("/proc/uptime"):match("%S+")))
+print("tangUX    " .. first("/proc/sys/kernel/osrelease"))
+print(("Uptime       %d h %02d m %02d s"):format(t//3600,t//60%60,t%60))
+print(("Linux RAM    %d KiB available / %d KiB total"):format(mem.MemAvailable,mem.MemTotal))
+print("Load         " .. first("/proc/loadavg"):match("^(%S+ %S+ %S+)"))
+for line in io.lines("/proc/mounts") do
+    local dev, path, fs, opts = line:match("^(%S+) (%S+) (%S+) (%S+)")
+    if path == "/" or path == "/mnt/usb" then
+        print(("%-12s %s  %s  %s"):format(path,dev,fs,opts:match("^[^,]+")))
+    end
+end

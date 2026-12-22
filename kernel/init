@@ -1,0 +1,14 @@
+#!/bin/sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+/bin/busybox mkdir -p /usr/sbin /usr/bin /dev /proc /sys
+/bin/busybox --install -s
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+for m in virtio_mmio virtio_blk virtio_net; do modprobe "$m"; done
+mkdir -p /vm
+tar xzf /root.tar.gz -C /vm
+for i in dev sys proc; do mount -o bind /$i /vm/$i; done
+echo nameserver 10.0.2.3 >/vm/etc/resolv.conf
+chroot /vm /bin/sh -c 'ip link set eth0 up; ip addr add 10.0.2.15/24 dev eth0; ip route add default via 10.0.2.2; ls /dev/vd*; date'
+exec chroot /vm /bin/sh -i

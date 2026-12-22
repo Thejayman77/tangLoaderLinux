@@ -1,0 +1,38 @@
+tangLoaderLinux — licensing
+
+Copyright (C) 2026 JSJ Designs LLC, for its original contributions.
+
+Original JSJ Designs LLC code in this project that does not already carry
+an explicit license declaration is licensed under the GNU General Public
+License, version 3 or (at your option) any later version, like the rest of
+the tangLoader platform. SPDX identifier: GPL-3.0-or-later. The complete
+GNU GPL version 3 text is in LICENSE.
+
+Exception: Linux kernel code
+
+Code that is compiled into the Linux kernel is licensed under the GNU GPL
+version 2 only (SPDX: GPL-2.0-only), as the kernel requires. That covers:
+- kernel/tlcard.c, kernel/net/tl51.c, kernel/net/tlnet.c, kernel/net/tlusb.c,
+  kernel/usb77/tlusb.c, kernel/usb77/msc.inc;
+- the kernel patch and the edit scripts that produce it (kernel/usb*.py,
+  kernel/release-v2/normal/normal.patch);
+- the kernel configurations (kernel/rv32.config, kernel/release-v2/*/*.config).
+kernel/usb77/msc.inc ports JSJ Designs LLC code from DOSPGA's USB mass-storage
+engine; JSJ Designs LLC licenses that port under GPL-2.0-only here. The GPL
+version 2 text is in LICENSES/GPL-2.0.txt. Where a file states its own
+SPDX identifier, that identifier applies.
+
+Third-party components
+
+Third-party code, data and binaries keep their own authorship and license
+terms; this declaration does not relicense them. They include LiteX and
+litex-boards (BSD-2-Clause), VexRiscv (MIT), OpenSBI (BSD-2-Clause, Sipeed's
+reference build), the Linux kernel (GPL-2.0-only), BusyBox (GPL-2.0-only),
+GNU nano (GPL-3.0-or-later), ncurses (MIT-X11), musl (MIT), Mbed TLS
+(Apache-2.0), Dropbear (MIT-style, with public-domain libtomcrypt and
+libtommath), Lua (MIT), e2fsprogs (GPL-2.0 with LGPL and BSD parts) and the
+Mozilla CA certificate data (MPL-2.0). The release pack's notices/ folder
+carries their license texts, and the release's GPL source archive carries
+the corresponding source of the GPL programs.
+
+This software is distributed without any warranty; see LICENSE.

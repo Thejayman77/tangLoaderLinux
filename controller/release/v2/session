@@ -1,0 +1,26 @@
+#!/bin/sh
+export TERM=tl128 HOME=/root LINES=32 COLUMNS=128
+export PATH=/sbin:/usr/sbin:/bin:/usr/bin EDITOR=nano PAGER=less
+export PS1='\w # '
+unset ENV
+stty rows 32 cols 128
+recovery() {
+    echo 'Starting base shell. Check the app installation.'
+    if [ -f /usr/.lil-v2/update.sh ]; then
+        echo 'Recovery: sh /usr/.lil-v2/update.sh rollback'
+    fi
+    unset ENV
+    export PATH=/sbin:/usr/sbin:/bin:/usr/bin
+    exec /bin/sh -i
+}
+cd /root || recovery
+[ -x /usr/tl59/sh ] && [ -x /usr/tl59/lil/launch80 ] || recovery
+export PATH=/usr/tl59:$PATH
+if [ -r /usr/tl59/lil/color-profile ]; then
+    export ENV=/usr/tl59/lil/color-profile
+fi
+if mkdir /dev/.launch80 2>/dev/null; then
+    /usr/tl59/lil/launch80 || recovery
+fi
+echo 'tangUX    /root on SD    /tmp in RAM    Type guide for commands'
+exec /bin/sh -i

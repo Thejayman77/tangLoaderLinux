@@ -1,0 +1,22 @@
+#!/usr/tl59/sh
+# Call Nano directly with a filename, or choose an action for the scratch file.
+if [ "$#" -gt 0 ]; then exec /bin/nano -- "$@"; fi
+file="$HOME/scratch.lua"
+if [ ! -e "$file" ] && [ ! -L "$file" ]; then
+    ( set -C; printf '%s\n' '-- Press Ctrl+O and Enter to save, Ctrl+X to return.' 'for i = 1, 5 do' '    print("Hello from Lua", i)' 'end' > "$file" ) || exit 1
+fi
+while :; do
+    printf '\033[0m\033[H\033[2J\n  \033[96mCODE DESK\033[0m     %s\n\n' "$file"
+    printf '  e  Edit in Nano      Ctrl+O save    Ctrl+X return\n  c  Check Lua syntax\n  r  Run with Lua\n  f  Choose another file\n  q  Quit\n\n  > '
+    IFS= read -r key || break
+    case "$key" in
+        e|'') /bin/nano -- "$file"; continue ;;
+        c) LIL_CHECK="$file" /usr/tl59/lua -e 'assert(loadfile(os.getenv("LIL_CHECK"),"t")); print("Syntax OK")' ;;
+        r) /usr/tl59/lua -- "$file" ;;
+        f) printf '  File > '; IFS= read -r next || break; [ -z "$next" ] || file=$next; continue ;;
+        q) break ;;
+        *) continue ;;
+    esac
+    printf '\n  Enter to return '; IFS= read -r pause || break
+done
+exit 0

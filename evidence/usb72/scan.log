@@ -1,0 +1,5 @@
+once PASS scan detach delay scan /dev/tlusb1
+twice PASS scan detach delay scan detach
+normal PASS scan /dev/tlusb1
+raw PASS scan /dev/tlusb
+rw PASS scan-rw /dev/tlusb

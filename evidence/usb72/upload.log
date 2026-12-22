@@ -1,0 +1,5 @@
+linux-usb69u1 (1256769638, 8595) OK
+Tue Dec 15 20:25:53 2026 4104220
+{'ok': True, 'id': -1, 'msg': 'uploaded 0:/ROMS/ARCADE/TLU71.TLX (4104220 bytes)'}
+{'ok': True, 'size': 4104220, 'crc': 'BCDDF03B', 'crc_nohdr': 'BCDDF03B'}
+Tue Dec 15 20:30:13 2026 verified

@@ -1,0 +1,124 @@
+#!/usr/tl59/sh
+# One command per package. Only links owned by this catalog are removable.
+set -eu
+umask 077
+bin=/usr/tl59
+export PATH="$bin:/sbin:/bin:/usr/bin"
+cd "$bin"
+repo=lil/repo
+store=lil/installed
+fail() { echo "pkg: $*" >&2; exit 1; }
+usage() {
+    echo 'pkg list               Show the offline catalog'
+    echo 'pkg install NAME       Install a command from SD'
+    echo 'pkg get NAME URL       Install a catalog command from a raw download'
+    echo 'pkg update NAME        Apply a newer SD catalog build'
+    echo 'pkg verify NAME        Check the installed SHA-256'
+    echo 'pkg remove NAME        Remove an optional command'
+}
+exists() { [ -e "$1" ] || [ -L "$1" ]; }
+status() {
+    if [ "$kind" = base ]; then
+        if [ -x "$name" ]; then state=system; else state=missing; fi
+    elif [ -L "$name" ] && [ "$(readlink "$name")" = "$store/$name" ]; then
+        if [ -x "$store/$name" ]; then state=installed; else state=broken; fi
+    elif exists "$name" || exists "$store/$name" || command -v "$name" >/dev/null; then
+        state=conflict
+    else
+        state=available
+    fi
+}
+check() {
+    actual=$(sha256sum "$1") || return 1
+    [ "${actual%% *}" = "$hash" ]
+}
+net=
+action=${1:-help}
+case "$action" in
+    help|-h|--help) usage; exit 0 ;;
+    list) [ "$#" -eq 1 ] || fail 'use pkg list' ;;
+    get) [ "$#" -eq 3 ] || fail 'use pkg get NAME URL' ;;
+    install|remove|verify|update) [ "$#" -eq 2 ] || fail "use pkg $action NAME" ;;
+    *) usage >&2; exit 1 ;;
+esac
+while read -r name kind version hash description; do
+    [ "$action" = list ] || [ "$name" = "$2" ] || continue
+    case "$name" in ''|[!a-z]*|*[!a-z0-9_-]*) fail 'invalid catalog entry' ;; esac
+    status
+    if [ "$action" = list ]; then
+        printf '%-10s %-9s %-10s %s\n' "$name" "$version" "$state" "$description"
+        continue
+    fi
+    if [ "$action" = get ]; then
+        [ "$kind:$state" = optional:available ] || fail "get requires an available optional package"
+        net=$3
+        case "$net" in http://*|https://*) ;; *) fail 'use http:// or https://' ;; esac
+        action=install
+    fi
+    if [ "$kind" = base ]; then
+        [ "$action" != update ] || fail "$name is a protected system command"
+        [ "$action" != remove ] || fail "$name is a protected system command"
+        [ "$state" = system ] || fail "$name is missing from the system"
+        if [ "$action" = install ]; then echo "$name is already installed (system)"; exit 0; fi
+    fi
+    case "$action:$state" in
+        verify:installed|verify:system|install:installed)
+            check "$name" || fail "$name checksum mismatch"
+            echo "$name $version installed, SHA-256 OK" ;;
+        update:installed)
+            [ ! -L "$store/$name" ] && [ -f "$store/$name" ] || fail 'invalid installed file'
+            if check "$name"; then echo "$name $version is current"; exit 0; fi
+            old=
+            if [ -f "$repo/index.previous" ]; then
+                while read -r n k v h rest; do
+                    if [ "$n" = "$name" ] && [ "$k" = optional ] && [ "$v" != "$version" ] && [ "$h" = "${actual%% *}" ]; then
+                        old=$h
+                        break
+                    fi
+                done < "$repo/index.previous"
+            fi
+            [ -n "$old" ] || fail "$name differs from the known previous version, keeping it"
+            dir=$(mktemp -d "$store/.new.XXXXXX")
+            tmp="$dir/app"
+            trap 'rm -rf "$dir"' EXIT
+            gunzip -c "$repo/$name.gz" > "$tmp" || fail "cannot unpack $name"
+            check "$tmp" || fail "$name checksum mismatch"
+            chmod 700 "$tmp"
+            [ "$(sha256sum "$store/$name")" = "$old  $store/$name" ] || fail 'installed file changed'
+            mv -f "$tmp" "$store/$name"
+            rmdir "$dir"
+            trap - EXIT
+            sync
+            echo "Updated $name to $version" ;;
+        install:available)
+            dir=$(mktemp -d "$store/.new.XXXXXX")
+            tmp="$dir/app"
+            trap 'rm -rf "$dir"' EXIT
+            case "$net" in
+                https://*) (ulimit -f 4096 && fetch "$net" "$tmp") || fail 'download failed' ;;
+                http://*) (ulimit -f 4096 && wget -T 30 -q -O "$tmp" "$net") || fail 'download failed' ;;
+                *) gunzip -c "$repo/$name.gz" > "$tmp" || fail "cannot unpack $name" ;;
+            esac
+            check "$tmp" || fail "$name checksum mismatch"
+            chmod 700 "$tmp"
+            ln -T "$tmp" "$store/$name" || fail "$name already exists"
+            if ! ln -sT "$store/$name" "$name"; then
+                rm "$store/$name"
+                fail "cannot link $name"
+            fi
+            rm "$tmp"
+            rmdir "$dir"
+            trap - EXIT
+            sync
+            echo "Installed $name $version" ;;
+        remove:installed)
+            check "$name" || fail "$name changed, keeping it"
+            rm "$name" "$store/$name"
+            sync
+            echo "Removed $name" ;;
+        *:conflict|*:broken) fail "$name has a $state path, leaving it alone" ;;
+        *) fail "$name is not installed" ;;
+    esac
+    exit 0
+done < "$repo/index"
+[ "$action" = list ] || fail "unknown package $2 (try pkg list)"

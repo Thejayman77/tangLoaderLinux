@@ -1,0 +1,7 @@
+Mounted /dev/tlusb at /mnt/usb (read-write).
+~ # USB write failed. Data on the stick may be incomplete.
+released at 185572441 cycles, reads 1178 sectors, writes 232
+PASS failed stick stayed dirty
+debugfs 1.47.4 (6-Mar-2025)
+e2fsck 1.47.4 (6-Mar-2025)
+PASS persisted SD file and clean ext4

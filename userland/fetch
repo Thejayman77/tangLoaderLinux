@@ -1,0 +1,2 @@
+#!/bin/sh
+TL_RSA=1 exec /usr/tlnet47/fast50 "$@"

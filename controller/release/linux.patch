@@ -1,0 +1,3095 @@
+diff --git a/main/CMakeLists.txt b/main/CMakeLists.txt
+index 422c6e3..d40f5d7 100644
+--- a/main/CMakeLists.txt
++++ b/main/CMakeLists.txt
+@@ -1,7 +1,7 @@
+ idf_component_register(
+-    SRCS "library.c" "state.c" "state3.c" "statepv.c" "main.c" "jtag.c" "jtag_direct.c" "jtag_usb.c" "link.c" "probe.c" "gowin.c" "spiflash.c" "storage.c" "ops.c" "net.c" "web.c" "shell.c" "sd.c" "cardfs.c" "menu.c" "usb.c" "volume.c" "osd.c" "save.c" "savefile.c" "picture.c" "pads.c" "turbo.c" "rominfo.c" "coreopt.c" "sysrom.c" "sysflow.c" "padaxis.c" "usbclass.c" "padlayout.c" "arcade.c" "arcinf.c" "bg.c" "gfx.c"
++    SRCS "library.c" "state.c" "state3.c" "statepv.c" "main.c" "jtag.c" "jtag_direct.c" "jtag_usb.c" "link.c" "probe.c" "gowin.c" "spiflash.c" "storage.c" "ops.c" "net.c" "tl_bridge.c" "web.c" "shell.c" "sd.c" "extent.c" "sdplan.c" "journal.c" "lease.c" "recovery.c" "cardfs.c" "menu.c" "usb.c" "volume.c" "osd.c" "save.c" "savefile.c" "picture.c" "pads.c" "turbo.c" "rominfo.c" "coreopt.c" "sysrom.c" "sysflow.c" "padaxis.c" "usbclass.c" "padlayout.c" "arcade.c" "arcinf.c" "bg.c" "gfx.c"
+     INCLUDE_DIRS "."
+-    REQUIRES console esp_adc esp_driver_gpio hal esp_timer esp_rom nvs_flash esp_wifi esp_netif
++    REQUIRES lwip mbedtls console esp_adc esp_driver_gpio hal esp_timer esp_rom nvs_flash esp_wifi esp_netif
+              esp_event esp_http_server fatfs app_update esp_app_format usb
+     EMBED_TXTFILES "web/index.html" "web/appearance.js"
+ )
+diff --git a/main/bulk.inc b/main/bulk.inc
+new file mode 100644
+index 0000000..caae711
+--- /dev/null
++++ b/main/bulk.inc
+@@ -0,0 +1,83 @@
++// One deadline for the full mailbox request, including all probe commands.
++// Only NAK can extend the normal transfer. Never replay the command wrapper.
++static int64_t start56;
++static unsigned pos57,code57,pid57,len57,tog57,tries57;
++static const char *why57;
++static unsigned naks56,op56,peak56;
++static const char *stage56;
++char fault56[128];
++unsigned max_naks56, max_wait56, resets58, recovered58, transient58;
++static void begin56(void)
++{
++    start56=esp_timer_get_time();
++    naks56=usb53_naks;
++    op56=0;
++    stage56="probe";
++    pos57=code57=pid57=len57=tog57=tries57=0;
++    why57="probe";
++}
++static void finish56(bool failed)
++{
++    unsigned count=usb53_naks-naks56;
++    unsigned elapsed=(unsigned)((esp_timer_get_time()-start56)/1000);
++    if(count>max_naks56)max_naks56=count;
++    if(peak56>max_wait56)max_wait56=peak56;
++    peak56=0;
++    if(failed){
++        snprintf(fault56,sizeof fault56,"op=%02x stage=%s naks=%u elapsed_ms=%u at=%u rc=%u pid=%02x n=%u tog=%u tries=%u %s",
++                 op56,stage56,count,elapsed,pos57,code57,pid57,len57,tog57,tries57,why57);
++        logf_("USB storage %s",fault56);
++    }
++}
++// One uninterrupted BOT command. The manual dev/ep/len registers are
++// independent of HID polling. Always reload them after the CBW.
++static bool in_configured,status56;
++static int bulk_in53(bool toggle, uint8_t endpoint, uint8_t *data, int *pid)
++{
++    why57="setup";
++    tog57=toggle;
++    code57=pid57=len57=0;
++    const uint8_t hdr[] = {s_cur_addr, endpoint, 0};
++    if (!in_configured) {
++        if (!shell_creg_write(R_DEV,hdr,sizeof hdr)) return -1;
++        in_configured=true;
++    }
++    int retries=0;
++    int64_t start=esp_timer_get_time();
++    for (;;) {
++        why57="issue";
++        tries57++;
++        if (!shell_creg_w8(R_XFER,(toggle?128:0)|X_IN)) return -1;
++        uint8_t status[9];
++        why57="poll";
++        int64_t sent=esp_timer_get_time();
++        for (;;) {
++            // RESULT is sampled first, followed by RXLEN and the saved PID.
++            // If the transfer finished mid-sample discard the entire snapshot.
++            if (!shell_creg_block_read(R_RESULT,status,sizeof status)) return -1;
++            if (status[0]&128) break;
++            if (esp_timer_get_time()-sent>=50000) return -1;
++        }
++        int rc=status[0]&15;
++        code57=rc;pid57=status[8];len57=status[1];
++        why57="response";
++        if (rc==RC_NAK) {
++            retries=0;
++            usb53_naks++;
++            int64_t now=esp_timer_get_time();
++            unsigned ms=(unsigned)((now-start)/1000);
++            if(ms>peak56)peak56=ms;
++            if(now-start56>=1200000){
++                stage56=(status56)?"status-NAK":"data-NAK";
++                return -1;
++            }
++            continue;
++        }
++        if ((rc==RC_TIMEOUT || rc==RC_CRC) && retries++<2) {s.retries++;transient58++;continue;}
++        if (rc!=RC_OK || status[1]>64) return -1;
++        why57="buffer";
++        *pid=status[8];
++        if (status[1] && !shell_creg_block_read(R_RXBUF,data,status[1])) return -1;
++        return status[1];
++    }
++}
+diff --git a/main/cardfs.c b/main/cardfs.c
+index e0a6c0d..365137c 100644
+--- a/main/cardfs.c
++++ b/main/cardfs.c
+@@ -1,3 +1,4 @@
++#include "lease.h"
+ #include "cardfs.h"
+ 
+ #include <stdio.h>
+@@ -21,6 +22,7 @@
+ #include "save.h"
+ #include "savefile.h"
+ #include "sd.h"
++#include "extent.h"
+ #include "shell.h"
+ #include "storage.h"
+ #include "state.h"
+@@ -73,7 +75,19 @@ int card_check(void)
+ }
+ 
+ /* Session + shell check + card init. */
+-bool card_begin_for(ops_user_t user, char *msg, size_t n)
++#include "osd.h"
++#include "native.inc"
++#include "linux_identity.h"
++#include "check_file.inc"
++#include "extent_trial.inc"
++static const char *trial_file(struct extent *e, FATFS *fs, const char *vol)
++{
++    if (strcmp(vol, "0:") || fs->fs_type != FS_FAT32 || fs->volbase != 63 ||
++        !native_begin(e, s_sd.sectors)) return "native partition or identity";
++    return NULL;
++}
++
++static bool begin_session(ops_user_t user, char *msg, size_t n, struct extent *trial)
+ {
+     static bool registered;
+     if (!registered) {
+@@ -90,15 +104,36 @@ bool card_begin_for(ops_user_t user, char *msg, size_t n)
+         ops_session_end();
+         return false;
+     }
++    if(lease_active() || journal_pending()){
++        snprintf(msg,n,"SD recovery pending");
++        ops_session_end();
++        return false;
++    }
++    if (trial && !trial_hold()) {
++        snprintf(msg,n,"TLRO handoff unavailable");
++        ops_session_end();
++        return false;
++    }
+     if (!sd_init(&s_sd)) {
+         snprintf(msg, n, "SD card init failed (see console)");
+         ops_session_end();
+         return false;
+     }
++    if (trial && !sd_extent_identity(trial->cid)) {
++        snprintf(msg,n,"TLRO needs a verified SDHC/SDXC card");
++        shell_cmd(SH_SPI_CFG, 255 << 8 | 1, NULL);
++        ops_session_end();
++        return false;
++    }
+     s_ready = true;
+     return true;
+ }
+ 
++bool card_begin_for(ops_user_t user, char *msg, size_t n)
++{
++    return begin_session(user,msg,n,NULL);
++}
++
+ static bool begin(char *msg, size_t n) { return card_begin_for(OPS_OTHER, msg, n); }
+ 
+ static void end(void)
+@@ -1159,7 +1194,23 @@ bool card_launch(const char *path, uint32_t status_ok_mask, char *msg, size_t n)
+     }
+     if (is_zip(path)) return launch_zip(path, status_ok_mask, msg, n); /* an arcade set */
+     card_zip_forget(); /* another game: the kept arcade files go */
+-    if (!begin(msg, n)) return false;
++    struct extent trial = {0};
++    bool ro = !nofile && !strcasecmp(path+2,"/ROMS/ARCADE/TLRO.TLX");
++    check_image checked={0};
++    bool request_rw=!strcasecmp(path,"0:/ROMS/ARCADE/TLRW.TLX");
++    request_rw |= !strcasecmp(path,"0:/ROMS/ARCADE/TLU55.TLX");
++    bool checking=request_rw && lease_next_check();
++    if(request_rw && !checking)path="0:/ROMS/ARCADE/TLU55.TLX";
++    bool install=!strcasecmp(path,"0:/ROMS/ARCADE/INSTALL.TLX");
++    if(install){snprintf(msg,n,"Already provisioned. Start TLRW.TLX");return false;}
++    bool writing=request_rw;
++    if(writing)ro=true;
++    if(writing && !checking && lease_dirty()){
++        snprintf(msg,n,"Writable launch disabled or manual check needed");
++        return false;
++    }
++    if(checking){path="0:/ROMS/ARCADE/CHECK.TLX";ro=true;}
++    if (!begin_session(OPS_OTHER,msg,n,ro ? &trial : NULL)) return false;
+     uint32_t st0 = 0;
+     if (shell_cmd(SH_STATUS, 0, &st0)) s_launch_core = (int)((st0 >> 24) & 0xFF);
+     /* the core's system ROMs: its own descriptor is the authority */
+@@ -1197,7 +1248,26 @@ bool card_launch(const char *path, uint32_t status_ok_mask, char *msg, size_t n)
+             snprintf(msg, n, "%s: %s", what, s_reason);
+             r = FR_INVALID_OBJECT; /* stop; the message is set */
+         }
++        if (r == FR_OK && ro) {
++            const char *err = nsr ? "unexpected system ROMs" : trial_file(&trial,&fs,vol);
++            if (err) {
++                snprintf(msg,n,"TLRO refused: %s",err);
++                r = FR_INVALID_OBJECT;
++            }
++        }
+         if (r == FR_OK && !nofile) r = f_open(&f, path, FA_READ);
++        uint8_t expected_cid[16], uuid[16];
++        static uint8_t sb[512];
++        if(r==FR_OK && writing && (s_launch_core!=10 || !linux_image_live() ||
++           !linux_identity(expected_cid,uuid) ||
++           memcmp(trial.cid,expected_cid,16) || !sd_native_read(trial.base+2,sb) ||
++           sb[56]!=0x53 || sb[57]!=0xef || memcmp(sb+104,uuid,16) ||
++           f_size(&f)!=(checking ? 3966140u : 4104220u))){
++
++            f_close(&f);
++            snprintf(msg,n,"Linux card, core or bundle mismatch");
++            r=FR_INVALID_OBJECT;
++        }
+         if (r == FR_OK && !nofile) r = f_read(&f, hdr, sizeof hdr, &got);
+         if (r == FR_OK && !nofile) {
+             f.cltbl = clmt;
+@@ -1209,7 +1279,7 @@ bool card_launch(const char *path, uint32_t status_ok_mask, char *msg, size_t n)
+     if (mounted && r == FR_OK && !msg[0]) {
+         uint32_t size = nofile ? 0 : f_size(&f);
+         sectors = (size + 511) / 512;
+-        ok = shell_cmd(SH_CORE_CTRL, 1, NULL);              /* hold: loading */
++        ok = writing ? osd_linux_boot(100) : shell_cmd(SH_CORE_CTRL, 1, NULL);
+         /* system ROMs, each whole to its stream address, before the length */
+         static FIL sf;
+         static DWORD sclmt[64];
+@@ -1260,7 +1330,25 @@ bool card_launch(const char *path, uint32_t status_ok_mask, char *msg, size_t n)
+             ok = false;
+             snprintf(msg, n, "%s: the core's options could not be set", what);
+         }
+-        if (ok) shell_cmd(SH_CORE_CTRL, 0, NULL);            /* release: the core starts */
++        if (ok && writing && !stream_proof(&trial,size,checking,&checked)) {
++            snprintf(msg,n,"Linux stream verification failed");
++            ok=false;
++        }
++        if (ok && writing && !shell_cmd(SH_FLAGS_CLR,1,NULL)) {
++            snprintf(msg,n,"Linux restart flag not cleared");
++            ok=false;
++        }
++        if (ok && ro && !trial_seal(&trial,writing?&checked:NULL)) {
++            snprintf(msg,n,"TLRO identity or seal failed");
++            ok = false;
++        }
++        if (ok) {
++            bool released = shell_cmd(SH_CORE_CTRL, 0, NULL);
++            if (ro && !released) {
++                snprintf(msg,n,"TLRO release unconfirmed");
++                ok = false;
++            }
++        }
+         /* a failed load leaves the core held: never run on a partial file */
+     } else if (mounted && !nofile && r == FR_OK)
+         f_close(&f);
+@@ -1272,6 +1360,8 @@ bool card_launch(const char *path, uint32_t status_ok_mask, char *msg, size_t n)
+         vTaskDelay(pdMS_TO_TICKS(20));
+         /* every bit of the mask, and never bit 1 ("cannot run this file" wins over "loaded") */
+         ok = shell_cmd(SH_STATUS, 0, &st) && (((st >> 8) & status_ok_mask) == status_ok_mask) && !((st >> 8) & 2);
++        if (ok && ro && shell_creg_r8(0xb12)!=2) ok = false;
++        if (ok && ro) {osd_sd_watch();}
+         s_launch_status = (st >> 8) & 0xFFFF;
+         if (s_launch_status & 2) read_fail_msg(); /* before the menu core replaces this one */
+         uint32_t lo = 0;
+diff --git a/main/check_file.inc b/main/check_file.inc
+new file mode 100644
+index 0000000..fa410c2
+--- /dev/null
++++ b/main/check_file.inc
+@@ -0,0 +1,12 @@
++// Called while held under the exclusive launch lock. Hash, body CRC and
++// length all belong to the current stream. No reuse across launches.
++static bool stream_proof(const struct extent *e,uint32_t size,bool checking,check_image *p)
++{
++    uint8_t body[4];
++    *p=(check_image){.base=e->base,.count=e->count,.length=size};
++    if(shell_creg_r8(0xb1b)!=1 || shell_creg_r8(0xb1a)!=1 ||
++       !shell_creg_read(0xb80,p->digest,32) || !shell_creg_read(0xb1c,body,4) ||
++       shell_creg_r8(0xb1a)!=1 || shell_creg_r8(0xb1b)!=1)return false;
++    for(int i=3;i>=0;i--)p->body=(p->body<<8)|body[i];
++    return checking?check_expected(p):pin_TLRW(p);
++}
+diff --git a/main/check_ui.inc b/main/check_ui.inc
+new file mode 100644
+index 0000000..5d873bc
+--- /dev/null
++++ b/main/check_ui.inc
+@@ -0,0 +1,58 @@
++// Included after sd_start and sd_poll. Do not infer a result from silence.
++typedef struct {
++    uint32_t total;
++    uint16_t reads,writes;
++    int phase,value,gen;
++    int64_t deadline;
++    bool started;
++} check_view;
++static check_view view;
++static int sectors_at(unsigned a){
++    int hi=shell_creg_r8(a+1),lo=shell_creg_r8(a);
++    return hi>=0 && lo>=0 && shell_creg_r8(a+1)==hi ? hi*256+lo : -1;
++}
++static osd_action_t check_tick(void)
++{
++    int g,f;
++    if(!sd_sample(&g,&f))return OSD_NONE;
++    if((f&0xbf)!=1){
++        // A controller restart may have interrupted the release itself.
++        view.started=false;
++        sd_start(OSD_EXIT);
++        return OSD_NONE;
++    }
++    int phase=shell_creg_r8(0xb65),v=shell_creg_r8(0xb64);
++    int r=sectors_at(0xb60),w=sectors_at(0xb16);
++    if(phase<0 || phase>7 || v<0 || r<0 || w<0 ||
++       shell_creg_r8(0xb65)!=phase || (phase && shell_creg_r8(0xb66)!=g))return OSD_NONE;
++    if(phase==7){
++        view.started=false;
++        sd_start(OSD_RESET);
++        return OSD_NONE;
++    }
++    if(!view.started || view.gen!=g)view=(check_view){.started=true,.gen=g,.phase=-1};
++    int64_t now=esp_timer_get_time();
++    if(view.phase==phase && view.value==v && view.reads==r && view.writes==w){
++        if(now>=view.deadline && !sd_job.stalled){
++            memset(&sd_job,0,sizeof sd_job);
++            sd_job.action=OSD_EXIT;sd_job.panic=true;sd_job.stalled=true;
++            sd_failure(false);
++        }
++        return OSD_NONE;
++    }
++    if(sd_job.stalled)memset(&sd_job,0,sizeof sd_job);
++    view.total+=(uint16_t)(r-view.reads)+(uint16_t)(w-view.writes);
++    view.reads=r;view.writes=w;view.phase=phase;view.value=v;
++    view.deadline=now+10000000;
++    char text[40];
++    for(int i=0;i<ROWS;i++)put(i,0,"",A_BODY,COLS);
++    put(0,0," Linux storage",A_TITLE,COLS);
++    put(3,0," Checking files... Please wait",A_NAME,COLS);
++    if(phase>=2)snprintf(text,sizeof text," Pass %d of 5   %d%%",phase-1,v);
++    else snprintf(text,sizeof text,"%s",phase?" Checking journal":" Starting checker");
++    put(5,0,text,A_BODY,COLS);
++    snprintf(text,sizeof text," %lu sectors processed",(unsigned long)view.total);
++    put(7,0,text,A_BODY,COLS);
++    if(!flush() || !shell_cmd(SH_CORE_CTRL,CTRL_SHOW,NULL))view.phase=-1;
++    return OSD_NONE;
++}
+diff --git a/main/drive.inc b/main/drive.inc
+new file mode 100644
+index 0000000..9815c32
+--- /dev/null
++++ b/main/drive.inc
+@@ -0,0 +1,187 @@
++// Only called from the menu task in an ops session. One dedicated MSC device,
++// direct or behind the existing full-speed hub. No raw SCSI passthrough.
++#include "esp_random.h"
++static struct {
++    int owner;
++    uint8_t in,out,interface;
++    bool it,ot,fault;
++    uint32_t blocks,cookie,tag;
++} drive={.owner=-1};
++
++static uint32_t be51(const uint8_t *b){
++    return (uint32_t)b[0]<<24 | (uint32_t)b[1]<<16 | (uint32_t)b[2]<<8 | b[3];
++}
++static uint32_t le51(const uint8_t *b){
++    return (uint32_t)b[3]<<24 | (uint32_t)b[2]<<16 | (uint32_t)b[1]<<8 | b[0];
++}
++static void put51(uint8_t *b,uint32_t v){
++    b[0]=v;b[1]=v>>8;b[2]=v>>16;b[3]=v>>24;
++}
++static void drive_remove(int i){
++    if(i<0 || i==drive.owner)drive=(typeof(drive)){.owner=-1};
++}
++static bool drive_config(int i,const uint8_t *d,int n){
++    if(drive.owner>=0 || s.speed!=USB_SPEED_FULL || n<9 || d[0]!=9 || d[1]!=2 ||
++       d[4]!=1 || (d[2]+256*d[3])!=n)return false;
++    int in=0,out=0,iface=0,number=0;
++    for(int o=9;o<n;){
++        if(n-o<2 || d[o]<2 || d[o]>n-o)return false;
++        const uint8_t *p=d+o;
++        if(p[1]==4){
++            if(p[0]<9 || iface++ || p[3] || p[4]!=2 || p[5]!=8 || p[6]!=6 || p[7]!=0x50)return false;
++            number=p[2];
++        }else if(p[1]==5){
++            if(!iface || p[0]<7 || p[3]!=2 || p[4]!=64 || p[5] ||
++               (p[2]&0x70) || !(p[2]&15))return false;
++            int *ep=p[2]&128?&in:&out;
++            if(*ep)return false;
++            *ep=p[2]&15;
++        }
++        o+=d[o];
++    }
++    if(!in || !out)return false;
++    drive_remove(-1);
++    drive.interface=number;drive.owner=i;drive.in=in;drive.out=out;
++    return true;
++}
++static bool drive_in(uint8_t *dst,int length){
++    status56=length==13;
++    stage56=status56?"status":"data";
++    tries57=0;
++    for(int skip=0;skip<4;skip++){
++        uint8_t b[64];int pid=0;
++        int n=bulk_in53(drive.it,drive.in,b,&pid);
++        if(n<0)return false;
++        why57="PID";
++        if(pid!=0xc3 && pid!=0x4b)return false;
++        if((pid==0x4b)!=drive.it)continue; // duplicate after a lost handshake
++        why57="length";
++        if(n!=length)return false;
++        why57="payload";
++        memcpy(dst,b,n);drive.it=!drive.it;
++        return true;
++    }
++    return false;
++}
++// BOT: OUT always consists solely of a fixed 31-byte command wrapper.
++static int command54(uint8_t op,uint32_t sector,uint8_t *data,unsigned blocks){
++    uint8_t b[31]={'U','S','B','C'},cs[13];
++    int len;
++    switch(op){
++    case 0x12:len=36;break; // INQUIRY
++    case 0:len=0;break; // TEST UNIT READY
++    case 3:len=18;break; // REQUEST SENSE
++    case 0x25:len=8;break; // READ CAPACITY (10)
++    case 0x28:
++        if(!drive.cookie || !blocks || blocks>2 || sector>=drive.blocks ||
++           blocks>drive.blocks-sector)return -1;
++        len=512*blocks;
++        b[17]=sector>>24;b[18]=sector>>16;b[19]=sector>>8;b[20]=sector;b[23]=blocks;
++        break;
++    default:return -1;
++    }
++    put51(b+4,++drive.tag);put51(b+8,len);
++    b[12]=len?0x80:0;b[14]=op>=0x20?10:6;b[15]=op;
++    if(op<0x20)b[19]=len;
++    pos57=code57=pid57=len57=tries57=0;
++    tog57=drive.ot;
++    why57="OUT";
++    op56=op;
++    stage56="wrapper";
++    if(xact(X_OUT,drive.ot,drive.out,b,31,NULL,NULL,80)!=RC_OK)return -1;
++    drive.ot=!drive.ot;in_configured=false;
++    for(int k=0;k<len;k+=64)
++        {
++            pos57=k;
++            if(!drive_in(data+k,len-k>=64?64:len-k))return -1;
++        }
++    pos57=len;
++    if(!drive_in(cs,13) || memcmp(cs,"USBS",4) || le51(cs+4)!=drive.tag ||
++       le51(cs+8) || cs[12]>1)return -1;
++    return cs[12];
++}
++static int drive_command(uint8_t op,uint32_t sector,uint8_t *data){
++    return command54(op,sector,data,1);
++}
++// Only a fresh scan after a hub fault may attempt class recovery.
++static int pending58=-1;
++static bool recover58(int owner){
++    if(pending58<0)return true;
++    int port=pending58;
++    pending58=-1;
++    if(!port || s_dev[owner].port!=port)return true;
++    resets58++;
++    stage56="reset";
++    why57="BOT";
++    // No data phase on any of these control transfers.
++    if(control(0x21,0xff,0,drive.interface,0,NULL)<0)return false;
++    why57="clear-IN";
++    if(control(2,1,0,128|drive.in,0,NULL)<0)return false;
++    why57="clear-OUT";
++    if(control(2,1,0,drive.out,0,NULL)<0)return false;
++    drive.it=drive.ot=false;
++    in_configured=false;
++    recovered58++;
++    return true;
++}
++static bool drive_probe(void){
++    uint8_t b[36];
++    drive.cookie=0;drive.blocks=0;
++    if(drive_command(0x12,0,b))return false;
++    stage56="inquiry";
++    if((b[0]&0x1f)!=0)return false;
++    for(int retry=0;retry<4;retry++){
++        int ready=drive_command(0,0,NULL);
++        if(ready<0)return false;
++        if(!ready){
++            if(drive_command(0x25,0,b))return false;
++            stage56="capacity";
++            if(be51(b+4)!=512 || be51(b)==UINT32_MAX)return false;
++            drive.blocks=be51(b)+1;
++            drive.cookie=esp_random();
++            return drive.cookie!=0;
++        }
++        if(drive_command(3,0,b))return false;
++    }
++    return false;
++}
++static uint32_t drive_crc(const uint8_t *p,int n){
++    uint32_t crc=~0U;
++    for(int i=0;i<n;i++){
++        if(i>=20 && i<24)continue;
++        crc^=p[i];
++        for(int j=0;j<8;j++)crc=(crc>>1)^((crc&1)?0xedb88320U:0);
++    }
++    return ~crc;
++}
++// Local frames never go through the S3 IP stack or any network socket.
++int usb_drive_request(const uint8_t *req,int len,uint8_t *out){
++    if(len!=24 || memcmp(req,"US51",4) || drive_crc(req,len)!=le51(req+20) ||
++       (req[4]!=1 && req[4]!=2 && req[4]!=3) || req[5] || req[6]>3 || (req[4]==1 && req[6]) || req[7])return 0;
++    memcpy(out,req,24);out[5]=1;
++    uint8_t saved=s_cur_addr;
++    int owner=drive.owner;
++    if(owner>=0 && !drive.fault && s_dev[owner].used && !s_dev[owner].reseat){
++        s_cur_addr=s_dev[owner].addr;
++        begin56();
++        if(req[4]==1){
++            if(recover58(owner) && drive_probe()){
++                put51(out+12,drive.cookie);put51(out+16,drive.blocks);out[5]=0;
++            }else drive.fault=true;
++        }else if(drive.cookie && le51(req+12)==drive.cookie && le51(req+16)<drive.blocks){
++            unsigned blocks=req[4]-1;
++            if(blocks>drive.blocks-le51(req+16))goto done;
++            if(!command54(0x28,le51(req+16),out+24,blocks)){out[5]=0;len+=512*blocks;}
++            else drive.fault=true;
++        }
++        finish56(drive.fault);
++        if(drive.fault && s_dev[owner].port){
++            pending58=s_dev[owner].port;
++            s_dev[owner].reseat=true;
++        }
++    }
++done:
++    s_cur_addr=saved;
++    put51(out+20,drive_crc(out,len));
++    return len;
++}
+diff --git a/main/extent.c b/main/extent.c
+new file mode 100644
+index 0000000..6bb1fde
+--- /dev/null
++++ b/main/extent.c
+@@ -0,0 +1,19 @@
++#include "extent.h"
++#include <stdlib.h>
++#include <string.h>
++
++/* CMD9/10 data block CRC16 and the embedded register CRC7 + end bit. */
++bool extent_register(const uint8_t d[18])
++{
++    uint16_t crc = 0;
++    uint8_t c7 = 0;
++    for (unsigned i = 0; i < 16; i++) {
++        crc ^= (uint16_t)d[i] << 8;
++        for (int bit = 7; bit >= 0; bit--) {
++            crc = (crc << 1) ^ ((crc & 0x8000) ? 0x1021 : 0);
++            if (i < 15)
++                c7 = ((c7 << 1) & 127) ^ ((((c7 >> 6) ^ (d[i] >> bit)) & 1) ? 9 : 0);
++        }
++    }
++    return d[15] == (c7 << 1 | 1) && crc == (d[16] << 8 | d[17]);
++}
+diff --git a/main/extent.h b/main/extent.h
+new file mode 100644
+index 0000000..f2ecd9b
+--- /dev/null
++++ b/main/extent.h
+@@ -0,0 +1,9 @@
++#pragma once
++#include <stdbool.h>
++#include <stdint.h>
++
++struct extent {
++    uint32_t base, count;
++    uint8_t cid[16];
++};
++bool extent_register(const uint8_t data[18]);
+diff --git a/main/extent_sd.inc b/main/extent_sd.inc
+new file mode 100644
+index 0000000..fd09b9c
+--- /dev/null
++++ b/main/extent_sd.inc
+@@ -0,0 +1,31 @@
++/* sd.c private SPI primitives, called only in the trial ops session. */
++static bool extent_read_register(uint8_t command, uint8_t data[18])
++{
++    if (sd_cmd(command,0,0xff) != 0) return false;
++    for (unsigned i = 0; i < 1000; i++) {
++        int token = xfer(0xff);
++        if (token == 0xff) continue;
++        return token == 0xfe && read_bytes(data,18) && extent_register(data);
++    }
++    return false;
++}
++
++bool sd_extent_identity(uint8_t cid[16])
++{
++    uint8_t reg[18];
++    if (!s_info.v2 || !s_info.ccs || !s_info.sectors ||
++        (s_info.ocr & 0xc0000000u) != 0xc0000000u ||
++        !spi_cfg(0,s_div_fast) || !extent_read_register(9,reg) || (reg[0]>>6)!=1)
++        return false;
++    uint32_t size = ((uint32_t)(reg[7]&63)<<16) | reg[8]<<8 | reg[9];
++    if (((uint64_t)size+1)*1024 != s_info.sectors ||
++        !extent_read_register(10,reg) || !reg[0] || reg[0]==0xff)
++        return false;
++    memcpy(cid,reg,16);
++    return true;
++}
++
++bool sd_extent_fresh(uint32_t lba, uint8_t *buf)
++{
++    return s_info.ccs && lba < s_info.sectors && card_read(lba,buf);
++}
+diff --git a/main/extent_trial.inc b/main/extent_trial.inc
+new file mode 100644
+index 0000000..b5f6c19
+--- /dev/null
++++ b/main/extent_trial.inc
+@@ -0,0 +1,34 @@
++/* Read-only bench policy. No background operation may acquire a hold. */
++static bool trial_hold(void)
++{
++    if (shell_version() < 3 || shell_creg_r8(0xb10)!=0x53 || shell_creg_r8(0xb13)!=2 ||
++        !shell_cmd(SH_CORE_CTRL,1,NULL)) return false;
++    int64_t deadline = esp_timer_get_time()+750000;
++    do {
++        int status = shell_creg_r8(0xb12);
++        if (status < 0 || esp_timer_get_time() >= deadline) return false;
++        if ((status & 0xb)==1) return true;
++        vTaskDelay(1);
++    } while (esp_timer_get_time() < deadline);
++    return false;
++}
++
++static bool trial_seal(const struct extent *e,const check_image *proof)
++{
++    uint8_t cid[16];
++    if (!native_confirm(e) || !sd_extent_identity(cid) || memcmp(cid,e->cid,16) ||
++        !shell_creg_w8(0xb10,0) || shell_creg_r8(0xb11)!=0) return false;
++    for (unsigned i=0; i<24; i++) {
++        uint8_t value = i>=8 ? cid[i-8] :
++            (uint8_t)((i<4 ? e->base : e->count) >> (24 - 8*(i%4)));
++        if (!shell_creg_w8(0xb11,value)) return false;
++    }
++    const uint8_t seal=0xa3;
++    if (shell_creg_r8(0xb11)!=24 || journal_pending()) return false;
++    if(proof){
++        if(!session_check_stage(cid,proof))return false;
++        return shell_creg_w8(0xb12,0xa5) && shell_creg_r8(0xb12)==9;
++    }
++    return shell_creg_w8(0xb12,seal) &&
++           shell_creg_r8(0xb12)==9;
++}
+diff --git a/main/journal.c b/main/journal.c
+new file mode 100644
+index 0000000..fd84a0d
+--- /dev/null
++++ b/main/journal.c
+@@ -0,0 +1,121 @@
++#include "journal.h"
++#include <stdatomic.h>
++#include <string.h>
++#include <stdio.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <errno.h>
++#ifndef JOURNAL_ROOT
++#define JOURNAL_ROOT "/cores"
++#endif
++#define FINAL JOURNAL_ROOT "/sd-job.v1"
++#define TEMP JOURNAL_ROOT "/sd-job.tmp"
++typedef struct {
++    uint32_t magic,id,action;
++    sd_snapshot target;
++    uint8_t before[512];
++    uint32_t crc;
++} record;
++static record saved,candidate,check;
++static atomic_bool active,pending=true;
++static bool valid,armed,rechecked;
++static unsigned next_id,next_action;
++static uint32_t checksum(const record *r)
++{
++    const uint8_t *p=(const uint8_t *)r;
++    uint32_t c=~0u;
++    for(size_t i=0;i<offsetof(record,crc);i++){
++        c^=p[i];
++        for(unsigned j=0;j<8;j++)c=(c>>1)^((c&1)?0xedb88320u:0);
++    }
++    return ~c;
++}
++static bool read_record(const char *path,record *r)
++{
++    int fd=open(path,O_RDONLY);
++    if(fd<0)return false;
++    uint8_t extra;
++    bool ok=read(fd,r,sizeof *r)==sizeof *r && read(fd,&extra,1)==0;
++    return close(fd)==0 && ok && r->magic==0x53444a31 && r->id &&
++        r->action>=CREATE_LINUX && r->action<=REPAIR_DOS && checksum(r)==r->crc;
++}
++void journal_boot(bool mounted)
++{
++    pending=true;
++    active=false;armed=valid=false;
++    next_id=next_action=0;
++    if(!mounted)return;
++    int fd=open(FINAL,O_RDONLY);
++    if(fd<0){if(errno==ENOENT)pending=false;return;}
++    if(close(fd))return;
++    valid=read_record(FINAL,&saved);
++}
++bool journal_pending(void){return pending;}
++unsigned journal_id(void){return valid?saved.id:0;}
++unsigned journal_action(void){return valid?saved.action:0;}
++void journal_start(unsigned id,unsigned action)
++{
++    active=true;armed=rechecked=false;
++    next_id=id;next_action=action;
++}
++bool journal_recoverable(const sd_snapshot *s)
++{
++    rechecked=pending && valid && next_action!=CREATE_LINUX &&
++        (saved.action==REPAIR_DOS)==(next_action==REPAIR_DOS) &&
++        saved.target.sectors==s->sectors && !memcmp(s->cid,saved.target.cid,16) &&
++        !memcmp(s->boot,saved.target.boot,512);
++    return !pending || rechecked;
++}
++bool journal_uncertain(void){return armed;}
++bool journal_arm(const sd_snapshot *s,const uint8_t target[512])
++{
++    if(!next_id || !next_action || !s || !target)return false;
++    if(pending && (!valid || memcmp(saved.target.cid,s->cid,16) ||
++       saved.target.sectors!=s->sectors || memcmp(saved.target.boot,s->boot,512) ||
++       (saved.action==REPAIR_DOS)!=(next_action==REPAIR_DOS) ||
++       next_action==CREATE_LINUX))return false;
++    if(armed)return next_action==REPAIR_DOS && saved.id==next_id;
++    candidate.magic=0x53444a31;candidate.id=next_id;candidate.action=next_action;
++    candidate.target=*s;
++    memcpy(candidate.before,s->mbr,512);
++    memcpy(candidate.target.mbr,target,512);
++    candidate.crc=checksum(&candidate);
++    if(unlink(TEMP) && errno!=ENOENT)return false;
++    int fd=open(TEMP,O_CREAT|O_EXCL|O_WRONLY,0600);
++    if(fd<0)return false;
++    bool ok=write(fd,&candidate,sizeof candidate)==sizeof candidate && fsync(fd)==0;
++    if(close(fd) || !ok || !read_record(TEMP,&check) ||
++       memcmp(&candidate,&check,sizeof check) || rename(TEMP,FINAL)){
++        unlink(TEMP);return false;
++    }
++    pending=true;
++    armed=true;
++    valid=read_record(FINAL,&saved) && !memcmp(&candidate,&saved,sizeof saved);
++    return valid;
++}
++static bool clear_record(void)
++{
++    if(!valid || unlink(FINAL))return false;
++    valid=armed=false;
++    pending=false;
++    return true;
++}
++static bool resolve_record(bool verified)
++{
++    if(!pending)return true;
++    if(!verified || !valid)return false;
++    if(!armed && !rechecked)return false;
++    return clear_record();
++}
++bool journal_finish(bool verified){bool ok=resolve_record(verified);active=false;return ok;}
++bool journal_inspect(const sd_snapshot *s)
++{
++    if(!pending)return true;
++    /* A mount alone cannot prove an interrupted multi-sector repair completed. */
++    if(active || !valid || saved.action==REPAIR_DOS || !sd_dos(s) ||
++       memcmp(s->cid,saved.target.cid,16) || s->sectors!=saved.target.sectors ||
++       memcmp(s->boot,saved.target.boot,512))return false;
++    bool target=!memcmp(s->mbr,saved.target.mbr,512);
++    bool old=saved.action==CREATE_LINUX && !memcmp(s->mbr,saved.before,512);
++    return (target || old) && clear_record();
++}
+diff --git a/main/journal.h b/main/journal.h
+new file mode 100644
+index 0000000..ff7b426
+--- /dev/null
++++ b/main/journal.h
+@@ -0,0 +1,13 @@
++#pragma once
++#include "sdplan.h"
++enum card_action { CREATE_LINUX=1, RESTORE_MBR, REPAIR_DOS };
++void journal_boot(bool mounted);
++bool journal_pending(void);
++unsigned journal_id(void);
++unsigned journal_action(void);
++void journal_start(unsigned id,unsigned action);
++bool journal_arm(const sd_snapshot *s,const uint8_t target[512]);
++bool journal_recoverable(const sd_snapshot *s);
++bool journal_finish(bool verified);
++bool journal_inspect(const sd_snapshot *s);
++bool journal_uncertain(void);
+diff --git a/main/jtag_direct.c b/main/jtag_direct.c
+index 72774db..d35529c 100644
+--- a/main/jtag_direct.c
++++ b/main/jtag_direct.c
+@@ -378,8 +378,49 @@ static void jd_set_user_noirq(bool on) { s_user_noirq = on; }
+ static bool jd_get_user_noirq(void) { return s_user_noirq; }
+ static uint32_t jd_user_migrations(void) { return s_migrations; }
+ 
++// Scoped to a local mass-storage command or its reply, under the ops mutex.
++// Preserve GPIO write completion fences. No change to FPGA configuration,
++// generic JTAG, the session check, card writes or boot streaming.
++static bool local54;
++void usb54_scan(bool active) { local54=active; }
++
++static inline __attribute__((always_inline)) int pulse54(int tms,int data,unsigned cycles){
++    gpio_ll_set_level(&GPIO,TMS,tms);
++    gpio_ll_set_level(&GPIO,TDI,data);
++    pin_sync();
++    uint32_t start=esp_cpu_get_cycle_count();
++    while(esp_cpu_get_cycle_count()-start<cycles){}
++    int bit=gpio_ll_get_level(&GPIO,TDO);
++    gpio_ll_set_level(&GPIO,TCK,1);
++    pin_sync();
++    start=esp_cpu_get_cycle_count();
++    while(esp_cpu_get_cycle_count()-start<cycles){}
++    gpio_ll_set_level(&GPIO,TCK,0);
++    pin_sync();
++    return bit;
++}
++static __attribute__((optimize("O3"))) void scan54(const uint8_t *tx,uint8_t *rx,int bits){
++    // 90 cycles at 240 MHz = 375 ns, 18 shell clocks. Honor slower settings.
++    unsigned cycles=s_user_cyc<90 ? 90 : s_user_cyc;
++    pulse54(1,1,cycles);
++    pulse54(0,1,cycles);
++    pulse54(0,1,cycles);
++    for(int j=0;j<bits;j+=8){
++        uint8_t byte=tx?tx[j/8]:0,in=0;
++        for(int k=0;k<8;k++)
++            in|=pulse54(j+k==bits-1,(byte>>k)&1,cycles)<<k;
++        if(rx)rx[j/8]=in;
++    }
++    pulse54(1,1,cycles);
++    pulse54(0,1,cycles);
++}
++
+ static void jd_dr_scan_fast(const uint8_t *tx, uint8_t *rx, int nbits)
+ {
++    if(local54 && !s_user_noirq && s_user_sync && nbits>0 && !(nbits&7)){
++        scan54(tx,rx,nbits);
++        return;
++    }
+     int core0 = xPortGetCoreID();
+     clock_bit(1, 1); /* RTI -> Select-DR */
+     clock_bit(0, 1); /* -> Capture-DR */
+diff --git a/main/lease.c b/main/lease.c
+new file mode 100644
+index 0000000..8ce3463
+--- /dev/null
++++ b/main/lease.c
+@@ -0,0 +1,214 @@
++// Serialized by ops except for the web admission counter. Boot precedes services.
++#include "lease.h"
++#include <stdatomic.h>
++#include <unistd.h>
++#include <fcntl.h>
++#include <string.h>
++#include <stdio.h>
++#include <errno.h>
++#ifndef LEASE_DIR
++#define LEASE_DIR "/cores"
++#endif
++#define PATH LEASE_DIR "/linux.v1"
++#define TMP PATH ".tmp"
++enum { CLEAR, LIVE, FORCING, DIRTY, INVALID };
++typedef struct { uint32_t magic, state; uint8_t cid[16],token[16]; uint32_t menu_crc;
++    check_image image;
++    uint8_t attempt,rerun,generation,code;
++    uint32_t crc; } Record;
++static Record saved;
++static atomic_uint state=INVALID;
++static atomic_uint web;
++static _Thread_local unsigned own_web;
++static atomic_bool finishing;
++static _Thread_local bool owner;
++static _Thread_local bool force_authorized;
++void lease_end_turn(void)
++{
++    if(owner) {owner=false;finishing=false;}
++    force_authorized=false;
++}
++bool lease_take_force(void)
++{
++    bool allowed=force_authorized && lease_forcing();
++    force_authorized=false;
++    return allowed;
++}
++static uint32_t checksum(const Record *r)
++{
++    uint32_t c=~0u;
++    const unsigned char *p=(const unsigned char *)r;
++    for(unsigned i=0;i<sizeof *r-4;i++){
++        c^=p[i];
++        for(int j=0;j<8;j++)c=(c>>1)^((c&1)?0xedb88320u:0);
++    }
++    return ~c;
++}
++static bool readback(int fd,Record *r)
++{
++    char extra;
++    bool ok=read(fd,r,sizeof *r)==sizeof *r && read(fd,&extra,1)==0;
++    return !close(fd) && ok && r->magic==0x544c5303 && r->state>=LIVE &&
++        r->state<=DIRTY && checksum(r)==r->crc;
++}
++static bool verify(const char *path,const Record *r)
++{
++    Record check;
++    int fd=open(path,O_RDONLY);
++    return fd>=0 && readback(fd,&check) && !memcmp(r,&check,sizeof check);
++}
++void lease_boot(bool mounted)
++{
++    owner=false;force_authorized=false;finishing=false;
++    state=INVALID;
++    if(!mounted)return;
++    int fd=open(PATH,O_RDONLY);
++    if(fd<0){if(errno==ENOENT)state=CLEAR;return;}
++    if(readback(fd,&saved)) state=saved.state;
++}
++bool lease_active(void){unsigned s=state;return (s!=CLEAR && s!=DIRTY) || (finishing && !owner);}
++bool lease_attachable(void){return state==LIVE || state==FORCING;}
++bool lease_dirty(void){return state!=CLEAR;}
++bool lease_forcing(void){return state==FORCING;}
++bool lease_web_begin(void)
++{
++    web++;
++    if(!finishing && !lease_active()){own_web++;return true;}
++    web--;
++    return false;
++}
++void lease_web_end(void){if(own_web){own_web--;web--;}}
++static bool persist(unsigned target)
++{
++    Record r=saved;
++    state=INVALID;
++    r.magic=0x544c5303;r.state=target;r.crc=checksum(&r);
++    if(unlink(TMP) && errno!=ENOENT)return false;
++    int fd=open(TMP,O_WRONLY|O_CREAT|O_EXCL,0600);
++    if(fd<0)return false;
++    bool ok=write(fd,&r,sizeof r)==sizeof r && fsync(fd)==0;
++    if(close(fd) || !ok || !verify(TMP,&r) || rename(TMP,PATH) || !verify(PATH,&r))
++        return false;
++    saved=r;state=target;
++    return true;
++}
++bool lease_arm(const uint8_t cid[16],const uint8_t token[16],uint32_t menu_crc)
++{
++    uint8_t any=0, all=255;
++    for(int i=0;i<16;i++){any|=token[i];all&=token[i];}
++    if(state!=CLEAR || !menu_crc || !any || all==255)return false;
++    state=INVALID;
++    if(web){state=CLEAR;return false;}
++    memset(&saved,0,sizeof saved);
++    saved.code=255;
++    saved.menu_crc=menu_crc;
++    memcpy(saved.token,token,16);
++    memcpy(saved.cid,cid,16);
++    return persist(LIVE);
++}
++static bool remove_record(void)
++{
++    if(state!=LIVE || !verify(PATH,&saved) || unlink(PATH))return false;
++    // Keep competing requests out until this same menu poll has made
++    // the intended replacement or re-opened the launch file.
++    owner=true;finishing=true;state=CLEAR;
++    return true;
++}
++bool lease_force(void)
++{
++    if(!lease_attachable() || !verify(PATH,&saved))return false;
++    force_authorized=persist(FORCING);
++    return force_authorized;
++}
++
++bool lease_match(const uint8_t cid[16],const uint8_t *token)
++{
++    return lease_attachable() && !memcmp(cid,saved.cid,16) &&
++        (!token || !memcmp(token,saved.token,16));
++}
++uint32_t lease_menu_crc(void){return lease_attachable()?saved.menu_crc:0;}
++bool lease_resume(void)
++{
++    force_authorized=false;
++    return lease_attachable() && verify(PATH,&saved) &&
++        (state==LIVE || persist(LIVE));
++}
++bool lease_lost(void)
++{
++    if(!lease_attachable() || !verify(PATH,&saved))return false;
++    owner=true;finishing=true;
++    return persist(DIRTY);
++}
++bool lease_clean(void){return saved.attempt==0 && remove_record();}
++bool lease_checking(void){return lease_attachable() && saved.attempt!=0;}
++int lease_last_code(void){return state==DIRTY && saved.attempt ? saved.code : -1;}
++int lease_next_check(void)
++{
++    if(state!=DIRTY)return 0;
++    if(!saved.attempt)return 1;
++    return saved.attempt==1 && saved.rerun && saved.code==2 ? 2 : 0;
++}
++bool check_expected(const check_image *image)
++{
++    static const uint8_t pinned[32]={
++0x2c,0xfa,0x2d,0xee,0xc8,0xa2,0x89,0xeb,0x59,0x64,0xe4,0xe2,0x80,0x3f,0x54,0xba,0x91,0x2d,0x92,0xfd,0x41,0xca,0xc2,0x26,0x95,0x24,0x0e,0x52,0x2d,0x39,0x5b,0xb5
++    };
++    return image && image->base==16777216 && image->count==33554432 &&
++        image->length==3966140 && image->body==0x07b5c5fa &&
++        !memcmp(image->digest,pinned,sizeof pinned);
++}
++bool lease_start_check(const uint8_t cid[16],const uint8_t token[16],uint32_t crc,
++                       const check_image *image,uint8_t generation)
++{
++    int attempt=lease_next_check();
++    if(!attempt || !check_expected(image) || !verify(PATH,&saved) ||
++       memcmp(saved.cid,cid,16) || !crc || !memcmp(saved.token,token,16))return false;
++    uint8_t any=0,all=255;
++    for(int i=0;i<16;i++){any|=token[i];all&=token[i];}
++    if(!any || all==255)return false;
++    state=INVALID;
++    if(web){state=DIRTY;return false;}
++    saved.menu_crc=crc;
++    saved.image=*image;
++    saved.attempt=attempt;
++    saved.rerun=0;
++    saved.generation=generation;
++    memcpy(saved.token,token,16);
++    // LIVE plus attempt is STARTED. Any interruption consumes this attempt.
++    return persist(LIVE);
++}
++bool lease_finish_check(int gen,int code)
++{
++    if(state!=LIVE || !lease_checking() || !verify(PATH,&saved) ||
++       !check_expected(&saved.image) || gen!=saved.generation || code<0 || code>255)
++        return false;
++    if(code==0 || code==1)return remove_record();
++    saved.code=code;
++    saved.rerun=code==2 && saved.attempt==1;
++    owner=true;finishing=true;
++    return persist(DIRTY);
++}
++
++// An explicit user request starts a new series, never a clean grant.
++// Called with ops serialization. Bind confirmation to the failed attempt.
++bool lease_manual(uint8_t tag[16],bool confirm,int *code)
++{
++    if(state!=DIRTY || lease_next_check() || !saved.attempt || !verify(PATH,&saved))return false;
++    *code=saved.code;
++    if(!confirm){memcpy(tag,saved.token,16);return true;}
++    if(memcmp(tag,saved.token,16))return false;
++    saved.attempt=0;saved.rerun=0;saved.code=255;
++    return persist(DIRTY);
++}
++
++bool pin_TLRW(const check_image *p){
++ static const unsigned char hash[32]={110,235,117,12,194,15,207,250,254,164,66,225,122,82,197,141,60,23,230,60,57,225,109,179,206,222,162,22,179,3,83,223};
++ return p && p->base==16777216 && p->count==33554432 && p->length==4104220 &&
++   p->body==1296585283u && !memcmp(p->digest,hash,32);
++}
++
++bool pin_INSTALL(const check_image *p){
++ static const unsigned char hash[32]={115,144,38,4,53,116,95,14,109,96,141,213,172,118,94,233,134,46,255,192,241,77,212,159,236,45,78,13,210,127,59,141};
++ return p && p->base==16777216 && p->count==33554432 && p->length==4852044 &&
++   p->body==1870997874u && !memcmp(p->digest,hash,32);
++}
+diff --git a/main/lease.h b/main/lease.h
+new file mode 100644
+index 0000000..7dde9bf
+--- /dev/null
++++ b/main/lease.h
+@@ -0,0 +1,46 @@
++#pragma once
++#include <stdbool.h>
++#include <stdint.h>
++void lease_boot(bool mounted);
++bool lease_active(void);
++bool lease_attachable(void);
++bool lease_dirty(void);
++bool lease_web_begin(void);
++void lease_web_end(void);
++bool lease_arm(const uint8_t cid[16],const uint8_t token[16],uint32_t menu_crc);
++bool lease_clean(void);
++bool lease_force(void);
++bool lease_forcing(void);
++void lease_end_turn(void);
++bool lease_take_force(void);
++
++bool lease_match(const uint8_t cid[16],const uint8_t *token);
++uint32_t lease_menu_crc(void);
++bool lease_resume(void);
++bool lease_lost(void);
++bool session_stage(const uint8_t cid[16]);
++bool session_menu(int id);
++bool session_confirm_release(void);
++bool session_recover(unsigned core, int *flags, bool handoff);
++bool session_blank(void);
++
++typedef struct {
++    uint32_t base, count, length, body;
++    uint8_t digest[32];
++} check_image;
++bool check_expected(const check_image *image);
++bool lease_start_check(const uint8_t cid[16],const uint8_t token[16],uint32_t crc,
++                       const check_image *image,uint8_t generation);
++bool lease_checking(void);
++int lease_next_check(void);
++int lease_last_code(void);
++bool lease_finish_check(int gen,int code);
++bool session_check_stage(const uint8_t cid[16],const check_image *proof);
++void silent_sample(bool missing,unsigned now);
++unsigned silent_offer(unsigned now);
++bool silent_confirm(unsigned n,unsigned now);
++bool lease_manual(uint8_t tag[16],bool confirm,int *code);
++
++bool pin_TLRW(const check_image *p);
++
++bool pin_INSTALL(const check_image *p);
+diff --git a/main/link.c b/main/link.c
+index 8370d0c..dff63ae 100644
+--- a/main/link.c
++++ b/main/link.c
+@@ -1,3 +1,4 @@
++#include "lease.h"
+ /* JTAG path selection and the USB bridge's life cycle (link.h). */
+ #include "link.h"
+ 
+@@ -114,7 +115,7 @@ static link_mode_t load_mode(void)
+ 
+ link_mode_t link_mode(void) { return load_mode(); }
+ 
+-bool link_set_mode(link_mode_t m)
++static bool set_mode_inner(link_mode_t m)
+ {
+     nvs_handle_t h;
+     if (nvs_open("tl", NVS_READWRITE, &h) != ESP_OK) return false;
+@@ -123,6 +124,14 @@ bool link_set_mode(link_mode_t m)
+     return ok;
+ }
+ 
++bool link_set_mode(link_mode_t m)
++{
++    if (!lease_web_begin()) return false;
++    bool ok=set_mode_inner(m);
++    lease_web_end();
++    return ok;
++}
++
+ /* ---- status ---- */
+ 
+ uint32_t link_generation(void) { return s_gen; }
+@@ -191,6 +200,11 @@ bool link_check_direct(char *msg, size_t n)
+         return true;
+     }
+     ops_link_lock();
++    if (lease_active()) {
++        ops_link_unlock();
++        snprintf(msg,n,"Exit Linux on the device first");
++        return false;
++    }
+     const jtag_backend_t *was = jtag_backend();
+     /* Driving the direct pins needs the bridge's lines confirmed released: a
+      * live session that reports them released. A bridge that was seen and is
+diff --git a/main/linux_identity.h b/main/linux_identity.h
+new file mode 100644
+index 0000000..e03b134
+--- /dev/null
++++ b/main/linux_identity.h
+@@ -0,0 +1,42 @@
++#pragma once
++#include <stdbool.h>
++#include <stdint.h>
++#include <string.h>
++#include <stdio.h>
++
++#ifndef LINUX_ID_PATH
++#define LINUX_ID_PATH "/cores/linux.id"
++#endif
++
++/* Only provisioning may create this file. Never learn pins from launch media.
++ * TLID v1, reserved zero bytes, CID, ext4 UUID, little-endian CRC32.
++ * The trusted boundary is the controller store. CRC detects damaged records. */
++static inline bool linux_identity(uint8_t cid[16], uint8_t uuid[16])
++{
++    uint8_t record[45];
++    FILE *fp = fopen(LINUX_ID_PATH, "rb");
++    if (!fp) return false;
++    size_t n = fread(record, 1, sizeof record, fp);
++    bool exact = n == 44 && feof(fp) && !ferror(fp);
++    if (fclose(fp) || !exact || memcmp(record, "TLID\1\0\0\0", 8)) return false;
++    uint32_t crc = UINT32_MAX;
++    for (unsigned i = 0; i < 40; ++i) {
++        crc ^= record[i];
++        for (int bit = 0; bit < 8; ++bit)
++            crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0);
++    }
++    crc = ~crc;
++    for (unsigned i = 0; i < 4; ++i)
++        if (record[40+i] != (uint8_t)(crc >> (8*i))) return false;
++    for (unsigned off = 8; off <= 24; off += 16) {
++        unsigned any = 0, all = 255;
++        for (unsigned j = off; j < off+16; ++j) {
++            any |= record[j];
++            all &= record[j];
++        }
++        if (!any || all == 255) return false;
++    }
++    memcpy(cid, record+8, 16);
++    memcpy(uuid, record+24, 16);
++    return true;
++}
+diff --git a/main/linux_slot.h b/main/linux_slot.h
+new file mode 100644
+index 0000000..073da6e
+--- /dev/null
++++ b/main/linux_slot.h
+@@ -0,0 +1,6 @@
++#pragma once
++#include "storage.h"
++static inline bool linux_slot(int id, const core_header_t *h)
++{
++    return id==14 && h->data_crc32==1256769638u && h->usercode==8595u;
++}
+diff --git a/main/main.c b/main/main.c
+index a156bb0..c74149a 100644
+--- a/main/main.c
++++ b/main/main.c
+@@ -1,3 +1,4 @@
++#include "lease.h"
+ /* tangLoader firmware: Tang Nano 20K core manager on an ESP32-S3 (was ESP32-C3).
+  *
+  * The JTAG lines are shared with the Nano 20K's BL616. In standalone use the
+@@ -626,8 +627,12 @@ void app_main(void)
+     }
+ 
+     ops_init();
+-    link_init(); /* JTAG path: direct wires or the Nano's USB bridge (link.h) */
+-    storage_init();
++    /* Start the transport only after reading both records. */ /* JTAG path: direct wires or the Nano's USB bridge (link.h) */
++    extern void journal_boot(bool);
++    bool mounted=storage_init();
++    lease_boot(mounted);
++    journal_boot(mounted);
++    link_init();
+     net_init();
+     web_start();
+     ops_probe(true);
+diff --git a/main/menu.c b/main/menu.c
+index 19d84ed..d516851 100644
+--- a/main/menu.c
++++ b/main/menu.c
+@@ -1,3 +1,4 @@
++#include "lease.h"
+ /* On-screen menu: the S3 side of the menu core (fabric/menu).
+  *
+  * A background task polls the running core through the shell. When it is the
+@@ -48,7 +49,8 @@
+ #include "nvs.h"
+ #include "ops.h"
+ #include "shell.h"
+-#include "storage.h"
++#include "linux_slot.h"
++#include "tl_bridge.h"
+ #include "sysflow.h"
+ #include "sysrom.h"
+ #include "usb.h"
+@@ -153,6 +155,40 @@ static char s_ent_failed[40]; /* the entry whose pictures could not be looked fo
+                                * not usable): its text meanwhile (retried every 5 s) */
+ static bool s_logo_on, s_title_on; /* shown as pictures: home_render leaves out their text */
+ static char s_bg_preview[96]; /* console 'bg preview': this picture, no text, until a key */
++// Automatic reload history belongs to the current explicit launch.
++static int64_t reload_times[3];
++static unsigned reload_count;
++static bool reload_requested(uint8_t core)
++{
++    // The ops lock covers this probe and the generation reads.
++    static bool missing;
++    static uint32_t last_load;
++    static uint8_t last_core;
++    uint32_t load = ops_generation();
++    if (missing && last_load == load && last_core == core) return false;
++    missing = false;
++    uint32_t faults = ops_fault_generation();
++    int value = shell_creg_r8(0xB0B);
++    if (value < 0 && faults == ops_fault_generation()) {
++        last_load = load;
++        last_core = core;
++        missing = true;
++    }
++    return value == 1;
++}
++
++static bool allow_reload(int64_t now)
++{
++    if (reload_count == 3) {
++        if (now - reload_times[0] < 60000000LL) return false;
++        reload_times[0] = reload_times[1];
++        reload_times[1] = reload_times[2];
++        reload_count--;
++    }
++    reload_times[reload_count++] = now;
++    return true;
++}
++
+ static char s_last_rom[260];      /* last launched file (in-game menu: Reset game) */
+ static int s_last_core = -1;
+ 
+@@ -1382,7 +1418,10 @@ static bool launch(int id, const char *p, int slot)
+         s_active = false;
+         return false;
+     }
+-    snprintf(s_last_rom, sizeof s_last_rom, "%s", p);
++    reload_count = 0;
++    snprintf(s_last_rom, sizeof s_last_rom, "%s",
++             id==14 && !strcasecmp(p,"0:/ROMS/ARCADE/INSTALL.TLX") ?
++             "0:/ROMS/ARCADE/TLRW.TLX" : p);
+     int hw = storage_hwid_from_launch(loaded, ok, card_launch_core_id());
+     if (hw >= 0) storage_hwid_note(id, hw); /* this stored core is that hardware core (save-state files name it) */
+     if (ok && slot >= 0) { /* pause, load, let go (as the web page does) */
+@@ -1423,6 +1462,7 @@ static struct {
+     uint8_t kind;
+     int core;
+     char name[40];
++    bool linux_start;
+ } s_left[LEFT_MAX];
+ static int s_nl, s_lsel, s_ltop;      /* s_ltop: the first system shown */
+ static bool s_focus_r;                /* the right list has the focus */
+@@ -1533,6 +1573,11 @@ static void view_make(void)
+         return;
+     }
+     int id = s_left[s_lsel].core;
++    if (s_left[s_lsel].linux_start) {
++        s_view_core = id;
++        s_view_start = true;
++        return;
++    }
+     core_meta_t m;
+     storage_meta_get(id, &m);
+     static uint8_t sd[SYSROM_DESC_LEN];
+@@ -1556,7 +1601,11 @@ static void view_make(void)
+ static void left_cb(int id, const core_header_t *h, void *ctx)
+ {
+     core_meta_t m;
+-    if (s_nl >= LEFT_MAX - 3 || !storage_meta_get(id, &m) || !m.sys[0] || storage_system_core(m.sys) != id) return;
++    if (s_nl >= LEFT_MAX - 3) return;
++    bool installed = linux_slot(id, h);
++    if (installed) snprintf(m.sys, sizeof m.sys, "Linux");
++    else if (!storage_meta_get(id, &m) || !m.sys[0] || storage_system_core(m.sys) != id) return;
++    s_left[s_nl].linux_start = installed;
+     s_left[s_nl].kind = L_CORE, s_left[s_nl].core = id;
+     snprintf(s_left[s_nl].name, sizeof s_left[s_nl].name, "%s", m.sys);
+     s_nl++;
+@@ -1842,6 +1891,15 @@ static void home_render(void)
+ /* a core without files (DOSPGA), or one with system ROMs started bare (CoCo BASIC) */
+ static void start_core(int id)
+ {
++    if (s_left[s_lsel].linux_start) {
++        core_header_t h;
++        if (!storage_header(id, &h) || !linux_slot(id, &h)) {
++            snprintf(s_msg, sizeof s_msg, " Linux core changed. Select it again.");
++            return;
++        }
++        launch(id, "0:/ROMS/ARCADE/TLU55.TLX", -1);
++        return;
++    }
+     char msg[160];
+     static uint8_t sd[SYSROM_DESC_LEN];
+     if (storage_sys_get(id, sd)) { /* a core with system ROMs starts as a launch with no file */
+@@ -3022,7 +3080,12 @@ bool menu_play(int id, const char *rom, int slot, char *msg, size_t n)
+     s_play.msg[0] = 0;
+     s_play_pending = true;
+     xQueueSend(s_keys, &(int){MENU_WAKE_PLAY}, 0);
+-    bool got = xSemaphoreTake(s_req_done, pdMS_TO_TICKS(30000)) == pdTRUE;
++    /* Allow time for the bundle and CRC-checked reference sectors. */
++    bool trial = !strcasecmp(rom,"0:/ROMS/ARCADE/TLU55.TLX") ||
++                 !strcasecmp(rom,"0:/ROMS/ARCADE/TLRW.TLX") ||
++                 !strcasecmp(rom,"0:/ROMS/ARCADE/INSTALL.TLX") ||
++                 !strcasecmp(rom,"0:/ROMS/ARCADE/TLRO.TLX") || !strcasecmp(rom,"1:/ROMS/ARCADE/TLRO.TLX");
++    bool got = xSemaphoreTake(s_req_done, pdMS_TO_TICKS(trial ? 180000 : 30000)) == pdTRUE;
+     bool ok = got && s_play.ok;
+     if (got) snprintf(msg, n, "%s", s_play.msg);
+     else {
+@@ -3062,7 +3125,7 @@ static void reset_failed(const char *m2)
+ static int poll(bool *contended)
+ {
+     char msg[120];
+-    if (!s_enabled) return 1000;
++    if (!s_enabled && !lease_active()) return 1000;
+     int64_t t0 = esp_timer_get_time(), t1;
+     /* Power-loss recovery (one rule): once the FPGA has been seen, two polls
+      * in a row without it (lines failing the probe, or no ID code) mean the
+@@ -3099,6 +3162,29 @@ static int poll(bool *contended)
+     bool shell = shell_present(NULL);
+     bool have_st = shell && shell_version() >= 2 && shell_cmd(SH_STATUS, 0, &st);
+     bool menu = have_st && ((st >> 24) & 0xFF) == MENU_CORE_ID;
++    silent_sample(!shell && lease_attachable(),(unsigned)(esp_timer_get_time()/1000));
++    int live_flags=0;
++    if (lease_active()) {
++        static unsigned blank_polls;
++        if (!shell && session_blank()) {
++            bool retry=++blank_polls==2;
++            ops_session_end();
++            if (retry) ops_blank_menu(msg,sizeof msg);
++            return 500;
++        }
++        blank_polls=0;
++        // Never enter general recovery on a failed probe.
++        if (!have_st || !session_recover(st>>24,&live_flags,osd_sd_active())) {
++            ops_session_end();
++            return 250;
++        }
++        if (!lease_active()) {
++            ops_session_end();
++            if (!menu) ops_load(0,false,msg,sizeof msg);
++            return 100;
++        }
++        s_gone_polls=0;
++    }
+     /* Recovery: no shell answers and the FPGA is not configured at all (a bad
+      * image in the Nano flash, or a failed load): load core 0, the boot
+      * default, from the S3. A configured core without a shell (DOSPGA) is
+@@ -3195,7 +3281,35 @@ static int poll(bool *contended)
+          * cadence as an open OSD, even with an already configured pad. */
+         next = !shell ? 1000 : have_st ? 50 : 100;
+         osd_action_t act = OSD_NONE;
+-        if (osd_is_open()) {
++        const char *exit_reason = " ";
++        // Probe only on a core menu event. Unsupported registers return -1.
++        if (osd_sd_active() || lease_checking()) {
++            next=50;
++        } else if ((live_flags&128) && !(live_flags&32)) {
++            shell_cmd(SH_FLAGS_CLR,1,NULL);
++            act=OSD_EXIT;
++        } else if ((live_flags&32) || (have_st && (st & SH_RESP_MENU) && shell_version() >= 3 &&
++            reload_requested((uint8_t)(st >> 24)))) {
++            if (!shell_cmd(SH_FLAGS_CLR, 1, NULL)) {
++                ops_session_end();
++                return 100;
++            }
++            osd_forget();
++            if (!s_last_rom[0] || card_launch_core_id() != (int)(st >> 24)) {
++                exit_reason = " Cannot reload. No matching file was launched.";
++                act = OSD_EXIT;
++            } else if (!allow_reload(esp_timer_get_time())) {
++                exit_reason = " Automatic reload stopped after 3 attempts in 60 seconds.";
++                act = OSD_EXIT;
++            } else {
++                printf("menu: automatic reload %u in 60s, %s\n", reload_count, s_last_rom);
++                act = OSD_RESET;
++            }
++            if (act == OSD_EXIT) printf("menu:%s\n", exit_reason);
++        } else if (live_flags & (2|4|8|16)) {
++            // Reattach to an interrupted controller request.
++            act=OSD_EXIT;
++        } else if (osd_is_open()) {
+             act = osd_service(hotkey);
+             next = 50;
+         } else if (hotkey) { /* the platform hotkey: in-game menu, or straight back for cores without one */
+@@ -3212,6 +3326,22 @@ static int poll(bool *contended)
+                 next = 50;
+             } else act = OSD_EXIT;
+         }
++        // After hotkeys, before save processing. No independent JTAG task.
++        // B14 bit 6 follows CMD24 BUSY even during ordinary file writes.
++        // Keep NAPT alive through that flag alone. Preserve every shutdown gate.
++        const bool bridge_live = (live_flags & ~0x40)==1;
++        if (bridge_live && !lease_checking() && !osd_sd_active() &&
++            !osd_is_open() && act==OSD_NONE && !(st & SH_RESP_MENU)) {
++            if (tl_bridge_poll()) next=fast55?0:10;
++        } else if (act!=OSD_NONE || !bridge_live || lease_checking() || osd_sd_active()) {
++            tl_bridge_stop();
++        }
++        bool checked=lease_checking();
++        act=osd_sd_tick(act);
++        if(checked && act==OSD_RESET && (!s_last_rom[0] ||
++           (strcasecmp(s_last_rom,"0:/ROMS/ARCADE/TLRW.TLX") &&
++            strcasecmp(s_last_rom,"0:/ROMS/ARCADE/TLU55.TLX")) ||
++           (lease_dirty() && !lease_next_check())))act=OSD_EXIT;
+         if (act == OSD_WORK) { /* save-state card work, outside this session */
+             ops_session_end();
+             if (save_due) save_flush();
+@@ -3234,14 +3364,15 @@ static int poll(bool *contended)
+             }
+             card_zip_forget();
+             s_return.state = esp_timer_get_time();
+-            int id = find_core("menu");
++            int id = lease_forcing()?0:find_core("menu");
+             s_return.lookup = esp_timer_get_time();
+             char m2[120];
+-            if (id >= 0 && ops_load(id, false, m2, sizeof m2)) {
++            if (id >= 0 && (lease_forcing() ? ops_force_menu(id,m2,sizeof m2) :
++                            ops_load(id,false,m2,sizeof m2))) {
+                 s_return.loaded = esp_timer_get_time();
+                 s_return.spi_khz = jtag_get_spi_khz();
+                 printf("menu: back to the menu (core %d)\n", id);
+-                snprintf(s_msg, sizeof s_msg, " ");
++                snprintf(s_msg, sizeof s_msg, "%s", exit_reason);
+                 return 0;
+             } else
+                 printf("menu: no stored core with 'menu' in its name could be loaded\n");
+@@ -3311,7 +3442,10 @@ static int poll(bool *contended)
+             s_lib_tried = false;
+             s_cont.force = true;
+             bg_forget();
+-            if (!s_msg[0] || !strcmp(s_msg, s_lib_note))
++            if (lease_last_code()==255) snprintf(s_msg,sizeof s_msg," Check interrupted. Open /linux-check");
++            else if (lease_last_code()>=0 && !lease_next_check()) snprintf(s_msg,sizeof s_msg," Linux check %d. Open /linux-check",lease_last_code());
++            else if (lease_dirty()) snprintf(s_msg,sizeof s_msg," Linux unsaved. Check required before writing.");
++            else if (!s_msg[0] || !strcmp(s_msg, s_lib_note))
+                 snprintf(s_msg, sizeof s_msg, " Reading the library ...");
+             s_btn.init = false;
+             /* pictures and box art off: the core may still show them from
+@@ -3462,6 +3596,9 @@ static void task(void *arg)
+     for (;;) {
+         bool contended = false;
+         int wait = poll(&contended);
++        if(!wait)taskYIELD();
++        if (!lease_attachable()) tl_bridge_stop();
++        lease_end_turn();
+         if (!contended && s_bg_more) wait = 1; /* a background picture loading: the next chunk soon (keys still come first) */
+         int k;
+         bool acted = false, woke = false;
+diff --git a/main/native.inc b/main/native.inc
+new file mode 100644
+index 0000000..0b55672
+--- /dev/null
++++ b/main/native.inc
+@@ -0,0 +1,34 @@
++/* Only used inside one exclusive ops session. No FAT lookup for the extent. */
++#include "journal.h"
++static sd_snapshot initial, current;
++static bool native_snapshot(sd_snapshot *s,const uint8_t expected[16],uint32_t capacity)
++{
++    static const uint8_t dos[16]={0x80,1,1,0,12,0xfe,0xff,0xff,63,0,0,0,0xd5,0xea,0xff,0};
++    static uint8_t buf[512];
++    memset(s,0,sizeof *s);
++    s->sectors=capacity;
++    if(journal_pending() || !capacity || !sd_extent_identity(s->cid) ||
++       memcmp(s->cid,expected,16) || !sd_native_read(0,s->mbr))return false;
++    sd_layout p=sd_plan(s);
++    if(!p.valid || !p.installed || memcmp(s->mbr+446,dos,16) || s->mbr[SD_SLOT] ||
++       p.type[1] || p.type[3] || !sd_native_read(63,s->boot) || !sd_dos(s))return false;
++    if(!sd_native_read(1,buf) || !memcmp(buf,"EFI PART",8) ||
++       !sd_native_read(capacity-1,buf) || !memcmp(buf,"EFI PART",8))return false;
++    return sd_extent_identity(buf) && !memcmp(buf,expected,16);
++}
++
++static bool native_begin(struct extent *e,uint32_t capacity)
++{
++    e->base=e->count=0;
++    if(!native_snapshot(&initial,e->cid,capacity))return false;
++    sd_layout p=sd_plan(&initial);
++    e->base=p.start[2];
++    e->count=p.length[2];
++    return true;
++}
++static bool native_confirm(const struct extent *e)
++{
++    return e->base==SD_LINUX_START && e->count==SD_LINUX_LENGTH &&
++           native_snapshot(&current,e->cid,initial.sectors) &&
++           !memcmp(&current,&initial,sizeof current);
++}
+diff --git a/main/no_shell.inc b/main/no_shell.inc
+new file mode 100644
+index 0000000..9077e6e
+--- /dev/null
++++ b/main/no_shell.inc
+@@ -0,0 +1,46 @@
++// Only the serialized polling task observes hardware. HTTP gets a short
++// lease on this observation, never access to the JTAG link.
++#include <stdatomic.h>
++static atomic_uint offer, sample_ms;
++static unsigned next_offer,first_ms,last_ms;
++static bool tracking;
++static bool configured_silent(void)
++{
++    if(!lease_attachable())return false;
++    jtag_reset();
++    if(gw_idcode()!=GW2AR18_IDCODE)return false;
++    uint32_t a=gw_status(),b=gw_status();
++    jtag_reset();
++    return a==b && a!=UINT32_MAX && (a&GW_STATUS_DONE_FINAL) &&
++        !(a&GW_STATUS_EDIT_MODE) && gw_idcode()==GW2AR18_IDCODE;
++}
++void silent_sample(bool missing,unsigned now)
++{
++    if(!missing || !configured_silent()){
++        tracking=false;offer=0;return;
++    }
++    if(!tracking || now-last_ms>1000){
++        first_ms=now;tracking=true;offer=0;
++    }
++    sample_ms=last_ms=now;
++    if(now-first_ms>=10000 && !offer){
++        if(!++next_offer)++next_offer;
++        offer=next_offer;
++    }
++}
++unsigned silent_offer(unsigned now)
++{
++    unsigned n=offer;
++    return n && now-sample_ms<=1000 && lease_attachable() ? n : 0;
++}
++bool silent_confirm(unsigned n,unsigned now)
++{
++    if(!n || silent_offer(now)!=n)return false;
++    if(!configured_silent()){silent_sample(false,now);return false;}
++    shell_reset_state();
++    if(shell_present(NULL) || !configured_silent()){
++        silent_sample(false,now);return false;
++    }
++    silent_sample(false,now);
++    return lease_force() && lease_take_force();
++}
+diff --git a/main/ops.c b/main/ops.c
+index f014bb0..d44e864 100644
+--- a/main/ops.c
++++ b/main/ops.c
+@@ -1,3 +1,5 @@
++#include "lease.h"
++#include "journal.h"
+ #include "ops.h"
+ 
+ #include <stdio.h>
+@@ -12,7 +14,7 @@
+ #include "nvs.h"
+ #include "probe.h"
+ #include "spiflash.h"
+-#include "storage.h"
++#include "linux_slot.h"
+ 
+ static SemaphoreHandle_t s_lock;
+ static volatile uint32_t s_gen; /* bumped by anything that reconfigures or erases the FPGA */
+@@ -90,6 +92,11 @@ static bool take_for(ops_user_t user, unsigned ms, char *msg, size_t n)
+         s_acquired = now;
+     } else v->timeouts++;
+     portEXIT_CRITICAL(&s_stat_lock);
++    if (ok && user!=OPS_POLL && lease_active()) {
++        xSemaphoreGive(s_lock);
++        if (msg) snprintf(msg,n,"Exit Linux on the device first");
++        return false;
++    }
+     if (!ok) {
+         if (msg) snprintf(msg, n, "busy: another JTAG operation is running");
+         return false;
+@@ -162,6 +169,7 @@ void ops_link_unlock(void)
+ bool ops_try_hold(int ms)
+ {
+     if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(ms)) != pdTRUE) return false;
++    if (lease_active()) { xSemaphoreGive(s_lock); return false; }
+     s_busy = true;
+     return true;
+ }
+@@ -240,25 +248,61 @@ bool ops_status(bool force, ops_state_t *st)
+     return st->bus_clear;
+ }
+ 
+-bool ops_load(int id, bool force, char *msg, size_t n)
++static uint32_t linux_gen;
++static bool pinned_load;
++bool linux_image_live(void){return pinned_load && linux_gen==s_gen;}
++static bool load_impl(int id, bool force, char *msg, size_t n, bool recovery, bool blank, unsigned silent)
+ {
+-    if (!take(msg, n)) return false;
+-    s_gen++; /* invalidate only after the previous shell session has finished */
+-    if (s_on_replace) s_on_replace(); /* inside the lock: no card work is using what it frees */
++    if (recovery) {
++        if (!take_for(OPS_POLL,1500,msg,n)) return false;
++        if ((!blank && !silent && !lease_take_force()) || !session_menu(id)) { give();return false; }
++    } else if (!take(msg, n)) return false;
++    if (journal_pending()) {
++        snprintf(msg, n, "SD recovery pending");
++        give();
++        return false;
++    }
+     bool ok = false;
+     if (bus_ok(force, msg, n)) {
+         jtag_attach();
+         jtag_reset();
++        if (silent && !silent_confirm(silent,(unsigned)(esp_timer_get_time()/1000))) { give();return false; }
++        if (blank && !session_blank()) { give();return false; }
++        s_gen++; /* invalidate only after the previous shell session has finished */
++        if (s_on_replace) s_on_replace(); /* inside the lock: no card work is using what it frees */
+         ok = gw_load_core(id, jtag_backend() == &jtag_usb_backend);
++        core_header_t lh;
++        linux_gen=s_gen;
++        pinned_load=ok && id==14 && storage_header(id,&lh) &&
++           linux_slot(id, &lh);
+         snprintf(msg, n, ok ? "core %d running from SRAM" : "load of core %d failed (see console)", id);
+     }
++    if (recovery && ok) { int flags=0; ok=session_recover(1,&flags,false); }
+     give();
+     return ok;
+ }
+ 
++bool ops_load(int id,bool force,char *msg,size_t n)
++{
++    return load_impl(id,force,msg,n,false,false,0);
++}
++bool ops_force_menu(int id,char *msg,size_t n)
++{
++    return load_impl(id,false,msg,n,true,false,0);
++}
++bool ops_blank_menu(char *msg,size_t n)
++{
++    return load_impl(0,false,msg,n,true,true,0);
++}
++
+ bool ops_flash_write(int id, bool tail, bool force, char *msg, size_t n)
+ {
+     if (!take(msg, n)) return false;
++    if (journal_pending()) {
++        snprintf(msg, n, "SD recovery pending");
++        give();
++        return false;
++    }
+     s_gen++; /* invalidate only after the previous shell session has finished */
+     if (s_on_replace) s_on_replace(); /* inside the lock: no card work is using what it frees */
+     bool ok = false;
+@@ -324,6 +368,11 @@ int ops_flash_backup(int id, uint32_t len, bool force, char *msg, size_t n)
+ bool ops_reload(bool force, char *msg, size_t n)
+ {
+     if (!take(msg, n)) return false;
++    if (journal_pending()) {
++        snprintf(msg, n, "SD recovery pending");
++        give();
++        return false;
++    }
+     s_gen++; /* invalidate only after the previous shell session has finished */
+     if (s_on_replace) s_on_replace(); /* inside the lock: no card work is using what it frees */
+     bool ok = bus_ok(force, msg, n);
+@@ -341,6 +390,11 @@ bool ops_reload(bool force, char *msg, size_t n)
+ bool ops_erase(bool force, char *msg, size_t n)
+ {
+     if (!take(msg, n)) return false;
++    if (journal_pending()) {
++        snprintf(msg, n, "SD recovery pending");
++        give();
++        return false;
++    }
+     s_gen++; /* invalidate only after the previous shell session has finished */
+     if (s_on_replace) s_on_replace(); /* inside the lock: no card work is using what it frees */
+     bool ok = bus_ok(force, msg, n);
+@@ -416,6 +470,11 @@ bool ops_user_scan(uint8_t ir, const uint32_t *out, uint32_t *in, int n, int bit
+         return false;
+     }
+     if (!take(msg, len)) return false;
++    if (journal_pending()) {
++        snprintf(msg, len, "SD recovery pending");
++        give();
++        return false;
++    }
+     bool ok = bus_ok(false, msg, len);
+     if (ok) {
+         jtag_attach();
+@@ -478,3 +537,10 @@ void ops_session_end(void)
+     jtag_reset();
+     session_release();
+ }
++
++bool ops_silent_menu(unsigned offer,char *msg,size_t n)
++{
++    bool ok=offer && load_impl(0,false,msg,n,true,false,offer);
++    lease_end_turn();
++    return ok;
++}
+diff --git a/main/ops.h b/main/ops.h
+index 96cc4c0..07b95ac 100644
+--- a/main/ops.h
++++ b/main/ops.h
+@@ -18,6 +18,7 @@ typedef struct {
+ } ops_state_t;
+ 
+ void ops_init(void);
++bool linux_image_live(void);
+ /* link.c only: hold the ops lock while it opens or closes a USB bridge session. */
+ void ops_link_lock(void);
+ void ops_link_unlock(void);
+@@ -73,3 +74,8 @@ bool ops_bus_lost(void);
+ /* cb runs whenever the running core is about to be replaced or erased (a
+  * load, a flash write): what was kept for the game running there goes */
+ void ops_on_replace(void (*cb)(void));
++
++bool ops_force_menu(int id,char *msg,size_t n);
++bool ops_blank_menu(char *msg,size_t n);
++
++bool ops_silent_menu(unsigned offer,char *msg,size_t n);
+diff --git a/main/osd.c b/main/osd.c
+index 4a50aa1..1e35bb3 100644
+--- a/main/osd.c
++++ b/main/osd.c
+@@ -1,3 +1,4 @@
++#include "lease.h"
+ /* In-game menu (fabric/osd, docs/OSD.md). When a core with an OSD (register
+  * 0x900 = 1) raises the platform hotkey, the menu task opens this: the core is
+  * paused (core_ctrl[1]) and shows the window (core_ctrl[2]). Navigation comes
+@@ -26,6 +27,7 @@
+ #include "picture.h"
+ #include "save.h"
+ #include "shell.h"
++#include "ops.h"
+ #include "state.h"
+ #include "usb.h"
+ #include "volume.h"
+@@ -445,6 +447,53 @@ static osd_action_t service_slots(uint16_t down, int steps)
+     return s_work != W_NONE ? OSD_WORK : OSD_NONE;
+ }
+ 
++#include "sd_save.inc"
++#include "check_ui.inc"
++static bool watching;
++static uint32_t watched_gen;
++bool osd_linux_boot(unsigned percent)
++{
++    char label[32];
++    s_mode=M_LIST;
++    for(int i=0;i<ROWS;i++) put(i,0,"",A_BODY,COLS);
++    put(0,0," Linux",A_TITLE,COLS);
++    if(percent>=100) snprintf(label,sizeof label," Loading and checking Linux");
++    else snprintf(label,sizeof label," Verifying boot file  %3u%%",percent);
++    put(5,0,label,A_NAME,COLS);
++    put(7,0," Please wait",A_BODY,COLS);
++    return flush() && shell_cmd(SH_CORE_CTRL,CTRL_SHOW|1,NULL);
++}
++void osd_sd_watch(void)
++{
++    watched_gen=ops_generation();
++    watching=true;
++}
++static bool watched(void) { return lease_attachable() || (watching && watched_gen==ops_generation()); }
++bool osd_sd_active(void)
++{
++    if (!watched()) sd_job.phase=SD_OFF;
++    return sd_job.phase!=SD_OFF;
++}
++osd_action_t osd_sd_tick(osd_action_t act)
++{
++    if (!watched()) return act;
++    if (sd_job.stalled && lease_checking()) {
++        check_tick();
++        if (!sd_job.stalled) return OSD_NONE;
++    }
++    if (sd_job.phase!=SD_OFF) return sd_poll();
++    if (lease_checking())return check_tick();
++    if (act!=OSD_EXIT && act!=OSD_RESET && act!=OSD_SAVE_EXIT) return act;
++    // This build only issues A3. Never infer a read-only session from
++    // an absent register. A future A5 issuer must persist its intent first.
++    if (!lease_active()) {
++        if (s_open) osd_close();
++        return act;
++    }
++    sd_start(act);
++    return OSD_NONE;
++}
++
+ osd_action_t osd_service(bool hotkey_again)
+ {
+     if (!s_open) return OSD_NONE;
+@@ -595,6 +644,7 @@ osd_action_t osd_service(bool hotkey_again)
+         return act;
+     }
+     if (act != OSD_NONE) {
++        if (watched() && (act==OSD_RESET || act==OSD_EXIT)) return act;
+         osd_close();
+         return act;
+     }
+diff --git a/main/osd.h b/main/osd.h
+index 088e8d3..12a8d76 100644
+--- a/main/osd.h
++++ b/main/osd.h
+@@ -22,3 +22,8 @@ void osd_save_exit_failed(void); /* keep the game paused for retry */
+ void osd_inject(uint16_t bits, bool open);
+ bool osd_take_open(void);
+ void osd_dump(void); /* the window as text on the console */
++
++bool osd_linux_boot(unsigned percent);
++void osd_sd_watch(void);
++bool osd_sd_active(void);
++osd_action_t osd_sd_tick(osd_action_t act);
+diff --git a/main/recovery.c b/main/recovery.c
+new file mode 100644
+index 0000000..e2e634d
+--- /dev/null
++++ b/main/recovery.c
+@@ -0,0 +1,155 @@
++// All callers own the ops lock. Re-observe hardware before changing the record.
++#include "lease.h"
++#include <string.h>
++#include <stdio.h>
++#ifndef RECOVERY_TEST
++#include "esp_system.h"
++#include "esp_random.h"
++#include "sd.h"
++#include "shell.h"
++#include "ops.h"
++#include "storage.h"
++#include "gowin.h"
++#include "jtag.h"
++#endif
++#define MENU_UC 0xe601u
++static bool menu_crc(uint32_t *out)
++{
++    int slot;
++    ops_flash_record(&slot,out);
++    return slot==0 && *out && storage_verify_menu(*out,MENU_UC);
++}
++bool session_menu(int id)
++{
++    uint32_t crc;
++    return id==0 && menu_crc(&crc) && crc==lease_menu_crc();
++}
++static bool bytes(unsigned a,uint8_t dst[16])
++{
++    for(int i=0;i<16;i++){
++        int r=shell_creg_r8(a+i);
++        if(r<0)return false;
++        dst[i]=r;
++    }
++    return true;
++}
++static bool stage_token(const uint8_t cid[16],const check_image *proof)
++{
++    uint8_t token[16],readback[16];
++    uint32_t crc;
++    if(shell_creg_r8(0xb19)!=0x37 || shell_creg_r8(0xb18)!=1 || !menu_crc(&crc))
++        return false;
++    esp_fill_random(token,sizeof token);
++    for(int i=0;i<16;i++)if(!shell_creg_w8(0xb40+i,token[i]))return false;
++    if(shell_creg_r8(0xb18)!=3 || !bytes(0xb40,readback) || memcmp(token,readback,16))return false;
++    if(!proof)return lease_arm(cid,token,crc);
++    int gen=shell_creg_r8(0xb15);
++    if(gen<0 || shell_creg_r8(0xb67)!=0x40 || shell_creg_r8(0xb1b)!=1)return false;
++    uint32_t body=0,len=0;
++    for(int i=3;i>=0;i--){
++        int b=shell_creg_r8(0xb1c+i),l=shell_creg_r8(0xb04+i);
++        if(b<0 || l<0)return false;
++        body=body*256u+b;len=len*256u+l;
++    }
++    return shell_creg_r8(0xb1b)==1 && proof->body==body && proof->length==len &&
++        shell_creg_r8(0xb15)==gen && (check_expected(proof)?lease_start_check(cid,token,crc,proof,gen):lease_arm(cid,token,crc));
++}
++bool session_stage(const uint8_t cid[16]){return stage_token(cid,NULL);}
++bool session_check_stage(const uint8_t cid[16],const check_image *proof)
++{
++    return (check_expected(proof)||pin_INSTALL(proof)||pin_TLRW(proof)) && stage_token(cid,proof);
++}
++static bool fresh_card(void)
++{
++    sd_info_t info;
++    uint8_t cid[16],again[16];
++    bool ok=sd_init(&info) && sd_extent_identity(cid) && sd_extent_identity(again) &&
++        !memcmp(cid,again,16) && lease_match(cid,NULL);
++    return shell_cmd(SH_SPI_CFG,255<<8|1,NULL) && ok;
++}
++static bool menu_live(void)
++{
++    uint32_t st;
++    jtag_reset();
++    uint32_t uc=gw_usercode();
++    jtag_reset();
++    shell_reset_state();
++    return uc==MENU_UC && shell_present(NULL) && shell_cmd(SH_STATUS,0,&st) && st>>24==1;
++}
++static bool lost(void)
++{
++    printf("Linux storage unclean, reset reason %d\n",(int)esp_reset_reason());
++    return lease_lost();
++}
++static bool identity(void)
++{
++    uint8_t pair[32];
++    return shell_creg_block_read(0xb40,pair,sizeof pair) && lease_match(pair+16,pair);
++}
++static bool host(int bits,int status)
++{
++    return (bits&1) && shell_creg_r8(0xb18)==bits &&
++        shell_creg_r8(0xb14)==0 && shell_creg_r8(0xb12)==status;
++}
++static bool finish_release(void)
++{
++    if(!lease_checking())return lease_clean();
++    // The guest cannot write while held. The save request advanced generation once.
++    int gen=shell_creg_r8(0xb66),code=shell_creg_r8(0xb64);
++    if(gen<0 || code<0 || shell_creg_r8(0xb67)!=0x40 ||
++       shell_creg_r8(0xb65)!=7 || shell_creg_r8(0xb15)!=((gen+1)&255) ||
++       !host(7,1) || !identity())return false;
++    return lease_finish_check(gen,code);
++}
++bool session_confirm_release(void)
++{
++    return host(7,1) && identity() && fresh_card() && host(7,1) && identity() && finish_release();
++}
++bool session_recover(unsigned core,int *flags,bool handoff)
++{
++    if(!lease_attachable())return false;
++    if(handoff && core!=10)return false;
++    if(core==1)
++        return session_menu(0) && menu_live() && fresh_card() && menu_live() && lost();
++    if(core!=10 || shell_creg_r8(0xb10)!=0x53 || shell_creg_r8(0xb13)!=2 ||
++       shell_creg_r8(0xb19)!=0x37)return false;
++    int bits=shell_creg_r8(0xb18);
++    int f=shell_creg_r8(0xb14);
++    if(bits<0 || f<0)return false;
++    *flags=f;
++    if(f&1){
++        if(bits!=2 || !identity() || shell_creg_r8(0xb18)!=2 ||
++           ((f=shell_creg_r8(0xb14))<0 || !(f&1)))return false;
++        *flags=f;
++        return !lease_forcing() || lease_resume();
++    }
++    // A restart after seal but before release can leave the host
++    // holding an armed descriptor. It cannot provide a clean receipt.
++    int status=shell_creg_r8(0xb12);
++    if(status!=1 && !(bits==3 && (status==9 || status==5)))return false;
++    if(!host(bits,status))return false;
++    if(handoff)return bits==7 && identity(); // normal job verifies ownership itself
++    if(!session_menu(0) || !fresh_card() || !host(bits,status))return false;
++    uint8_t token[16],cid[16];
++    if(!bytes(0xb40,token) || !bytes(0xb50,cid) || !host(bits,status))return false;
++    if(bits==7 && lease_match(cid,token) && !lease_forcing()) {
++        printf("Linux release receipt verified, reset reason %d\n",(int)esp_reset_reason());
++        return finish_release();
++    }
++    // A held but never released grant cannot prove clean shutdown.
++    return lost();
++}
++
++// A missing shell by itself proves nothing. Require stable JTAG identity,
++// READY, and DONE low, including once more inside the replacement lock.
++bool session_blank(void)
++{
++    if(!lease_attachable())return false;
++    jtag_reset();
++    if(gw_idcode()!=GW2AR18_IDCODE)return false;
++    uint32_t a=gw_status(),b=gw_status();
++    jtag_reset();
++    return a==b && (a&GW_STATUS_READY) && !(a&(GW_STATUS_DONE_FINAL|GW_STATUS_EDIT_MODE)) &&
++        gw_idcode()==GW2AR18_IDCODE;
++}
++#include "no_shell.inc"
+diff --git a/main/sd.c b/main/sd.c
+index 13587f8..58f0a8c 100644
+--- a/main/sd.c
++++ b/main/sd.c
+@@ -1,4 +1,7 @@
++#include "lease.h"
++#include "journal.h"
+ #include "sd.h"
++#include "extent.h"
+ 
+ #include <stdio.h>
+ #include <string.h>
+@@ -209,6 +212,7 @@ static bool wait_not_busy(int ms)
+ 
+ bool sd_write(uint32_t lba, const uint8_t *buf)
+ {
++    if(lease_active() || journal_pending())return false;
+     static uint8_t chk[512];
+     if (shell_version() < 4) return false;
+     for (int attempt = 0; attempt < 3; attempt++) {
+@@ -240,6 +244,7 @@ bool sd_write(uint32_t lba, const uint8_t *buf)
+  * No read-back: the data never crossed JTAG. */
+ bool sd_write_buf(uint32_t lba)
+ {
++    if(lease_active() || journal_pending())return false;
+     if (shell_version() < 4) return false;
+     sc_drop(lba);
+     for (int attempt = 0; attempt < 3; attempt++) {
+@@ -286,3 +291,21 @@ bool sd_stream(uint32_t lba, uint32_t count, uint32_t rom_addr)
+     bool ready = stop == 0 && wait_not_busy(1000);
+     return ok && ready;
+ }
++
++#include "extent_sd.inc"
++
++bool sd_native_read(uint32_t lba,uint8_t *buf)
++{
++    if(!s_info.ccs || !spi_cfg(0,s_div_fast))return false;
++    if(lba>=s_info.sectors || sd_cmd(17,lba,0xff)!=0) return false;
++    int token=0xff;
++    for(int i=0;i<4096 && token==0xff;i++) token=xfer(0xff);
++    uint8_t wire[2];
++    if(token!=0xfe || !read_bytes(buf,512) || !read_bytes(wire,2)) return false;
++    uint16_t crc=0;
++    for(int i=0;i<512;i++) {
++        crc^=(uint16_t)buf[i]<<8;
++        for(int j=0;j<8;j++) crc=(crc<<1)^((crc&0x8000)?0x1021:0);
++    }
++    return crc==(wire[0]<<8|wire[1]);
++}
+diff --git a/main/sd.h b/main/sd.h
+index 64cefae..45dc863 100644
+--- a/main/sd.h
++++ b/main/sd.h
+@@ -25,3 +25,7 @@ bool sd_write(uint32_t lba, const uint8_t *buf512);
+ /* Stream count blocks from lba into the core's ROM port at rom_addr. */
+ bool sd_stream(uint32_t lba, uint32_t count, uint32_t rom_addr);
+ bool sd_write_buf(uint32_t lba); /* the shell buffer -> block (v4), no read-back */
++
++bool sd_extent_identity(uint8_t cid[16]);
++bool sd_extent_fresh(uint32_t lba, uint8_t *buf);
++bool sd_native_read(uint32_t lba,uint8_t *buf);
+diff --git a/main/sd_save.inc b/main/sd_save.inc
+new file mode 100644
+index 0000000..ec2553e
+--- /dev/null
++++ b/main/sd_save.inc
+@@ -0,0 +1,205 @@
++// Include inside osd.c. Called in the serialized menu session only.
++// Caller must track the writable grant independently of register reads.
++enum save_phase { SD_OFF, SD_WAIT, SD_CANCEL, SD_FAILED, SD_WARN, SD_HOST };
++static struct {
++    enum save_phase phase;
++    osd_action_t action;
++    uint8_t gen;
++    uint16_t last;
++    uint32_t sectors;
++    bool progress, panic, stalled;
++    int64_t limit;
++    bool ready, busy, retry, reboot, uncertain, holding;
++} sd_job;
++
++static bool sd_screen(enum save_phase phase, bool busy)
++{
++    sd_job.phase = phase;
++    sd_job.busy = busy;
++    sd_job.ready = false;
++    for (int i=0; i<ROWS; ++i) put(i,0,"",A_BODY,COLS);
++    put(0,0," Linux storage",A_TITLE,COLS);
++    if (sd_job.panic && !sd_job.stalled) put(1,0," Linux stopped without saving",A_NAME,COLS);
++    if (phase==SD_WARN) {
++        put(4,0," Force exit without saving?",A_NAME,COLS);
++        put(6,0," Files may be lost or damaged.",A_NAME,COLS);
++        put(11,0," A force exit    B back",A_HELP,COLS);
++    } else if (phase==SD_FAILED) {
++        put(3,0,sd_job.stalled ? " Check stalled. Still waiting." : sd_job.uncertain ? " SD ownership unconfirmed" : " Could not confirm save",A_NAME,COLS);
++        if (sd_job.uncertain && !sd_job.panic) put(9,0," A check again",A_HELP,COLS);
++        else if (!sd_job.panic && !sd_job.reboot)
++            put(9,0," A retry    B cancel",A_HELP,COLS);
++        put(11,0," Right for force exit options",A_HELP,COLS);
++    } else {
++        put(4,0,phase==SD_CANCEL ? " Resuming Linux..." :
++                phase==SD_HOST ? " Checking SD ownership..." :
++                " Saving files... Please wait",A_NAME,COLS);
++    }
++    if (phase==SD_WAIT && sd_job.progress) {
++        char text[32];
++        snprintf(text,sizeof text," %lu sectors saved",(unsigned long)sd_job.sectors);
++        put(6,0,text,A_BODY,COLS);
++    }
++    if (busy) put(7,0," SD card still finishing write",A_NAME,COLS);
++    // SHOW hides keys, without PAUSE, so the kernel can finish.
++    // After a hold attempt redraw only. Never repeat a hold on a UI refresh.
++    return flush() && (sd_job.holding || shell_cmd(SH_CORE_CTRL, CTRL_SHOW, NULL));
++}
++
++static bool sd_sample(int *gen, int *flags)
++{
++    *gen = shell_creg_r8(0xb15);
++    *flags = shell_creg_r8(0xb14);
++    return *gen >= 0 && *flags >= 0 && *gen == shell_creg_r8(0xb15);
++}
++
++static void sd_failure(bool busy)
++{
++    if (!sd_screen(SD_FAILED,busy)) sd_job.ready=false;
++}
++
++static bool sd_progress(void)
++{
++    int h=shell_creg_r8(0xb17), l=shell_creg_r8(0xb16);
++    if (h<0 || l<0 || shell_creg_r8(0xb17)!=h) return false;
++    uint16_t current=(h<<8)|l;
++    bool changed=sd_job.progress && current!=sd_job.last;
++    if (changed) sd_job.sectors+=(uint16_t)(current-sd_job.last);
++    sd_job.progress=true;
++    sd_job.last=current;
++    return changed;
++}
++
++static void sd_start(osd_action_t action)
++{
++    int g,f;
++    memset(&sd_job,0,sizeof sd_job);
++    sd_job.action=action;
++    sd_job.uncertain=true;
++    s_mode=M_LIST;
++    if (!sd_sample(&g,&f) || !(f&1)) { sd_failure(false); return; }
++    sd_job.panic=(f&128)!=0 && !(f&32);
++    if (sd_job.panic) sd_job.action=OSD_EXIT;
++    sd_job.reboot=(f&32)!=0;
++    sd_job.gen=g;
++    sd_progress();
++    if (!sd_screen(SD_WAIT,f&64)) { sd_failure(false);return; }
++    sd_job.uncertain=false;
++    if ((f&63)==1) {
++        // A transport error does not say whether the FPGA saw this write.
++        // Reconcile on the next coherent sample. Never replay a lost command.
++        shell_creg_w8(0xb14,g);
++        sd_job.gen++;
++    } else if ((f&63)==9) {
++        sd_screen(SD_CANCEL,false);
++    }
++    sd_job.limit=esp_timer_get_time()+10000000;
++}
++
++// On timeout keep the overlay up. Discard old presses and require release
++// at every confirmation boundary. Force can only exit to the menu.
++static osd_action_t sd_poll(void)
++{
++    int g,f;
++    if (sd_job.phase==SD_FAILED || sd_job.phase==SD_WARN) {
++        uint8_t lv[4], presses[6];
++        if (!shell_creg_read(0x024,presses,6) || !shell_creg_read(0x020,lv,4)) return OSD_NONE;
++        unsigned held=(lv[0]|lv[1]<<8)|(lv[2]|lv[3]<<8);
++        if (!held) {
++            if (!sd_job.ready) {
++                // Only accept input after an acknowledged screen update.
++                sd_job.ready=sd_screen(sd_job.phase,sd_job.busy);
++            }
++            return OSD_NONE;
++        }
++        if (!sd_job.ready) return OSD_NONE;
++        sd_job.ready=false;
++        if (sd_job.phase==SD_WARN) {
++            if (held==(1u<<USB_PAD_A)) {
++                if (!lease_force()) {sd_failure(false);return OSD_NONE;}
++                sd_job.phase=SD_OFF;
++                osd_forget();
++                return OSD_EXIT;
++            }
++            if (held==(1u<<USB_PAD_B)) sd_failure(sd_job.busy);
++        } else if (held==(1u<<USB_PAD_RIGHT)) {
++            sd_screen(SD_WARN,sd_job.busy);
++        } else if (sd_job.uncertain && !sd_job.panic && held==(1u<<USB_PAD_A)) {
++            if (sd_job.holding) {
++                // A fresh, deliberate retry can issue hold only for the
++                // same confirmed release. Otherwise just check ownership.
++                if (sd_sample(&g,&f) && g==sd_job.gen && (f==5 || f==37))
++                    shell_cmd(SH_CORE_CTRL,CTRL_SHOW | 1,NULL);
++                sd_job.phase=SD_HOST;
++                sd_job.limit=esp_timer_get_time()+750000;
++            } else sd_start(sd_job.action);
++        } else if (!sd_job.panic && !sd_job.reboot &&
++                   (held==(1u<<USB_PAD_A) || held==(1u<<USB_PAD_B))) {
++            sd_job.retry=held==(1u<<USB_PAD_A);
++            if (!sd_sample(&g,&f) || !(f&1) || (f&160)) {
++                sd_job.uncertain=true; sd_failure(false);
++            } else if ((f&63)==1) {
++                if (sd_job.retry) sd_start(sd_job.action);
++                else { sd_job.phase=SD_OFF; osd_close(); }
++            } else if (g!=sd_job.gen || !sd_screen(SD_CANCEL,false)) {
++                sd_job.uncertain=true;sd_failure(false);
++            } else {
++                shell_creg_w8(0xb15,g);
++                sd_job.limit=esp_timer_get_time()+10000000;
++            }
++        }
++        return OSD_NONE;
++    }
++    if (sd_job.phase==SD_HOST) {
++        int status=shell_creg_r8(0xb12);
++        if (status==1 && sd_sample(&g,&f) && g==sd_job.gen && f==0) {
++            if (!session_confirm_release()) {sd_failure(false);return OSD_NONE;}
++            sd_job.phase=SD_OFF;
++            osd_forget();
++            return sd_job.action;
++        }
++        if (esp_timer_get_time()>=sd_job.limit) sd_failure(status>=0 && (status&16));
++        return OSD_NONE;
++    }
++    if (!sd_sample(&g,&f)) {
++        if (esp_timer_get_time()>=sd_job.limit) {sd_job.uncertain=true;sd_failure(sd_job.busy);}
++        return OSD_NONE;
++    }
++    if ((f&32) && !sd_job.reboot) {
++        sd_job.reboot=true;
++        sd_job.gen=g;
++        sd_job.phase=SD_WAIT;
++    }
++    if ((f&128) && !sd_job.reboot && !sd_job.panic) {
++        sd_job.panic=true;
++        sd_job.action=OSD_EXIT;
++        sd_screen(SD_WAIT,f&64);
++    }
++    if ((f&63)==1 && sd_job.phase==SD_WAIT && (uint8_t)(g+1)==sd_job.gen) {
++        sd_failure(false);
++        return OSD_NONE;
++    }
++    if (!(f&1) || g!=sd_job.gen || !!(f&32)!=sd_job.reboot) {
++        sd_job.uncertain=true;sd_failure(false);
++        return OSD_NONE;
++    }
++    bool moved=sd_progress();
++    if (moved) sd_job.limit=esp_timer_get_time()+10000000;
++    if (moved || !!(f&64)!=sd_job.busy) sd_screen(sd_job.phase,(f&64)!=0);
++    f&=127;
++    if ((f&16) || (sd_job.phase==SD_CANCEL && (f&63)!=9 && f!=1)) {
++        sd_failure(f&64);
++        return OSD_NONE;
++    }
++    if (sd_job.phase==SD_CANCEL && f==1) {
++        if (sd_job.retry) sd_start(sd_job.action);
++        else { sd_job.phase=SD_OFF; osd_close(); }
++    } else if (sd_job.phase==SD_WAIT && f==(sd_job.reboot ? 37 : 5)) {
++        sd_job.uncertain=true;
++        sd_job.holding=true;
++        shell_cmd(SH_CORE_CTRL,CTRL_SHOW | 1,NULL);
++        sd_job.phase=SD_HOST;
++        sd_job.limit=esp_timer_get_time()+750000;
++    } else if (esp_timer_get_time()>=sd_job.limit) sd_failure(sd_job.busy);
++    return OSD_NONE;
++}
+diff --git a/main/sdplan.c b/main/sdplan.c
+new file mode 100644
+index 0000000..3d0889b
+--- /dev/null
++++ b/main/sdplan.c
+@@ -0,0 +1,93 @@
++#include "sdplan.h"
++#include <string.h>
++
++static uint32_t get16(const uint8_t *p) { return p[0] | p[1]<<8; }
++static uint32_t get32(const uint8_t *p) { return get16(p) | get16(p+2)<<16; }
++static void put32(uint8_t *p,uint32_t v) { for(int i=0;i<4;i++) p[i]=v>>(8*i); }
++static bool blank(const uint8_t *p) { return !memcmp(p,(uint8_t[16]){0},16); }
++
++static bool dos_boot(const sd_snapshot *s,sd_layout a)
++{
++    if(!a.valid || (a.type[0]!=11 && a.type[0]!=12) || blank(s->cid))return false;
++    const uint8_t *b=s->boot;
++    uint32_t spc=b[13], total=get32(b+32), span=get32(b+36);
++    uint64_t meta=get16(b+14)+(uint64_t)b[16]*span;
++    if (get16(b+510)!=0xaa55 || get16(b+11)!=512 || !spc || spc>128 ||
++        (spc&(spc-1)) || !get16(b+14) || !b[16] || b[16]>2 ||
++        get16(b+17) || get16(b+19) || get16(b+22) || get32(b+28)!=a.start[0] ||
++        !span || total> a.length[0] || meta>=total) return false;
++    uint32_t clusters=(total-meta)/spc;
++    if (clusters<65525 || (uint64_t)span*128<clusters+2 ||
++        get32(b+44)<2 || get32(b+44)>=clusters+2) return false;
++    return true;
++}
++
++bool sd_dos(const sd_snapshot *s)
++{
++    return dos_boot(s,sd_plan(s));
++}
++
++sd_layout sd_plan(const sd_snapshot *s)
++{
++    sd_layout a={.message="No supported MBR"};
++    if (!s->sectors || get16(s->mbr+510)!=0xaa55) return a;
++    uint32_t end=1;
++    int active=0;
++    for(int i=0;i<4;i++) {
++        const uint8_t *p=s->mbr+446+16*i;
++        if (blank(p)) continue;
++        uint32_t first=get32(p+8), len=get32(p+12);
++        a.start[i]=first; a.length[i]=len; a.type[i]=p[4];
++        if (!p[4] || p[4]==0xee || p[4]==5 || p[4]==0x0f || p[4]==0x85 ||
++            (p[0]!=0 && p[0]!=0x80) || !first || !len ||
++            first>=s->sectors || len>s->sectors-first) return a;
++        if (p[0] && ++active>1) return a;
++        for(int j=0;j<i;j++)
++            if(a.length[j] && first<a.start[j]+a.length[j] && first+len>a.start[j]) return a;
++        if (end<first+len) end=first+len;
++    }
++    a.valid=true;
++    a.free_sectors=s->sectors-end;
++    if(a.type[2]==0x83 && a.start[2]==SD_LINUX_START && a.length[2]==SD_LINUX_LENGTH) {
++        a.installed=true; a.message="Linux partition present"; return a;
++    }
++    a.message="Inspection only for this layout";
++    // First release: only the observed DOS partition geometry. Do not move it.
++    static const uint8_t dos[16]={0x80,1,1,0,0x0c,0xfe,0xff,0xff,63,0,0,0,0xd5,0xea,0xff,0};
++    if (s->sectors!=125042688 || memcmp(s->mbr+446,dos,16) ||
++        a.type[1] || a.type[2] || a.type[3] || end>SD_LINUX_START ||
++        s->sectors<SD_LINUX_START+SD_LINUX_LENGTH || blank(s->cid)) return a;
++    if(!dos_boot(s,a)){a.message="Check FAT32 boot sector";return a;}
++    a.eligible=true;
++    a.message="Add 16 GiB Linux in slot 3";
++    return a;
++}
++
++bool sd_propose(const sd_snapshot *s,uint8_t result[512])
++{
++    if (!sd_plan(s).eligible) return false;
++    memcpy(result,s->mbr,512);
++    uint8_t *p=result+SD_SLOT;
++    // Inactive Linux primary. Both CHS addresses exceed the legacy range.
++    p[1]=p[5]=0xfe;
++    p[2]=p[3]=p[6]=p[7]=0xff;
++    p[4]=0x83;
++    put32(p+8,SD_LINUX_START);
++    put32(p+12,SD_LINUX_LENGTH);
++    return true;
++}
++
++sd_outcome sd_create(const sd_snapshot *preview,const sd_backend *backend)
++{
++    // One caller under the platform ops lock. Avoid using the menu task stack.
++    static uint8_t proposed[512];
++    static sd_snapshot check;
++    if (!sd_propose(preview,proposed) || !backend->snapshot(&check) ||
++        memcmp(&check,preview,sizeof check) || !backend->backup(&check) ||
++        !backend->snapshot(&check) || memcmp(&check,preview,sizeof check)) return SD_NO_CHANGE;
++    if (!backend->commit(proposed) || !backend->snapshot(&check) ||
++        check.sectors!=preview->sectors || memcmp(check.cid,preview->cid,16) ||
++        memcmp(check.mbr,proposed,512) || memcmp(check.boot,preview->boot,512) ||
++        !sd_plan(&check).installed) return SD_UNKNOWN;
++    return SD_VERIFIED;
++}
+diff --git a/main/sdplan.h b/main/sdplan.h
+new file mode 100644
+index 0000000..9ebe0bf
+--- /dev/null
++++ b/main/sdplan.h
+@@ -0,0 +1,26 @@
++#pragma once
++#include <stdbool.h>
++#include <stdint.h>
++#include <stddef.h>
++
++enum { SD_LINUX_START = 16777216, SD_LINUX_LENGTH = 33554432, SD_SLOT = 478 };
++typedef struct {
++    uint32_t sectors;
++    uint8_t cid[16], mbr[512], boot[512];
++} sd_snapshot;
++typedef struct {
++    uint32_t start[4], length[4], free_sectors;
++    uint8_t type[4];
++    bool valid, eligible, installed;
++    const char *message;
++} sd_layout;
++sd_layout sd_plan(const sd_snapshot *s);
++bool sd_propose(const sd_snapshot *s, uint8_t result[512]);
++typedef struct {
++    bool (*snapshot)(sd_snapshot *);
++    bool (*backup)(const sd_snapshot *);
++    bool (*commit)(const uint8_t *);
++} sd_backend;
++typedef enum { SD_NO_CHANGE, SD_UNKNOWN, SD_VERIFIED } sd_outcome;
++sd_outcome sd_create(const sd_snapshot *preview,const sd_backend *backend);
++bool sd_dos(const sd_snapshot *);
+diff --git a/main/shell.c b/main/shell.c
+index 8d7c10a..cc2ef3c 100644
+--- a/main/shell.c
++++ b/main/shell.c
+@@ -35,8 +35,10 @@ static void select_ir(int ir)
+     s_ir = ir;
+ }
+ 
++unsigned usb53_scans;
+ uint32_t shell_scan(uint32_t word)
+ {
++    usb53_scans++;
+     uint8_t tx[4] = {word, word >> 8, word >> 16, word >> 24}, rx[4];
+     select_ir(0x42);
+     jtag_dr_scan_fast(tx, rx, 32);
+@@ -249,3 +251,16 @@ int shell_creg_r8(uint16_t addr)
+     uint8_t v;
+     return shell_creg_read(addr, &v, 1) ? v : -1;
+ }
++
++unsigned skips55;
++bool shell_stream_usb55(uint32_t addr,const uint8_t *src,int n)
++{
++    if(n<1 || n>512 || addr<0x700000 || addr>0x700000+1048-n)return false;
++    if(s_ver<4 || s_err_writes)return shell_stream_to_core(addr,src,n);
++    if(!shell_cmd(SH_BUF_PTR,0x10000,NULL))return false;
++    select_ir(0x43);
++    jtag_dr_scan_fast(src,NULL,n*8);
++    if(!shell_cmd(SH_BUF_PTR,0,NULL))return false;
++    skips55++;
++    return shell_cmd(SH_ROM_ADDR,addr,NULL) && shell_cmd(SH_BUF_STREAM,n,NULL);
++}
+diff --git a/main/shell.h b/main/shell.h
+index 30309df..4ac4ca1 100644
+--- a/main/shell.h
++++ b/main/shell.h
+@@ -55,3 +55,5 @@ int shell_sd_cmd(uint8_t cmd, uint32_t arg, uint8_t crc); /* R1 or -1 */
+ bool shell_sd_read_block(uint32_t card_addr, uint8_t *buf512, int *r1, uint32_t *rdblk_resp);
+ /* op/arg up to count times; returns how many succeeded */
+ int shell_cmd_repeat(uint8_t op, uint32_t arg, int count, uint32_t *resp);
++
++bool shell_stream_usb55(uint32_t addr,const uint8_t *src,int n);
+diff --git a/main/storage.c b/main/storage.c
+index f00487b..2a2b46d 100644
+--- a/main/storage.c
++++ b/main/storage.c
+@@ -97,7 +97,7 @@ bool storage_init(void)
+     esp_vfs_littlefs_conf_t conf = {
+         .base_path = BASE,
+         .partition_label = LABEL,
+-        .format_if_mount_failed = 1,
++        .format_if_mount_failed = 0,
+     };
+     esp_err_t e = esp_vfs_littlefs_register(&conf);
+     if (e != ESP_OK) {
+@@ -1024,3 +1024,11 @@ int storage_hwid(int id)
+     return s_hw[id].crc == ch.data_crc32 ? s_hw[id].hw : -1;
+ }
+ 
++
++bool storage_verify_menu(uint32_t crc,uint32_t uc)
++{
++    char path[64],err[96];
++    core_header_t h;
++    core_path(0,path,sizeof path);
++    return validate_file(path,&h,err,sizeof err) && h.data_crc32==crc && h.usercode==uc;
++}
+diff --git a/main/storage.h b/main/storage.h
+index d787065..8211473 100644
+--- a/main/storage.h
++++ b/main/storage.h
+@@ -128,3 +128,5 @@ static inline int storage_hwid_from_launch(bool loaded, bool launched, int hwid)
+ typedef int (*core_source_fn)(uint8_t *buf, size_t len, void *ctx); /* fill buf, 0 = ok */
+ int storage_store_raw(int id, const char *name, uint32_t len, core_source_fn src, void *ctx,
+                       char *err, size_t errlen);
++
++bool storage_verify_menu(uint32_t crc,uint32_t uc);
+diff --git a/main/tl_bridge.c b/main/tl_bridge.c
+new file mode 100644
+index 0000000..9986aeb
+--- /dev/null
++++ b/main/tl_bridge.c
+@@ -0,0 +1,227 @@
++/* Unit 1. Menu task owns shell transfers inside the existing poll session.
++ * Packet queues have a single producer and consumer. Only the TCP/IP thread
++ * mutates lwIP interfaces. It never calls ops, shell, or storage functions. */
++#include <string.h>
++#include <stdatomic.h>
++#include "esp_timer.h"
++#include "esp_random.h"
++#include <time.h>
++#include "lwip/netif.h"
++#include "lwip/tcpip.h"
++#include "lwip/ip4.h"
++#include "lwip/lwip_napt.h"
++#include "lwip/dns.h"
++#include "shell.h"
++#include "tl_bridge.h"
++#include "usb.h"
++
++#define PEER PP_HTONL(0x0a4d2e02UL)
++#define HOST PP_HTONL(0x0a4d2e01UL)
++#define DEPTH 4
++typedef struct { uint16_t n; uint8_t data[1500]; } frame_t;
++static frame_t rx[DEPTH], tx, usb_local;
++static atomic_uint first,last;
++static struct netif nic;
++static bool up;
++static int64_t probe_after;
++
++static err_t deliver(struct netif *dev, struct pbuf *p, const ip4_addr_t *dst)
++{
++    unsigned i=last;
++    if (dst->addr!=PEER || p->tot_len<20 || p->tot_len>1500) return ERR_RTE;
++    if (i-first>=DEPTH) return ERR_MEM;
++    frame_t *f=&rx[i%DEPTH];
++    f->n=p->tot_len;
++    if (pbuf_copy_partial(p,f->data,f->n,0)!=f->n) return ERR_BUF;
++    // Controller-local replies have a private path. Never accept a
++    // network packet claiming the bridge address, including fragments.
++    if (!memcmp(f->data+12,"\x0a\x4d\x2e\x01",4)) return ERR_RTE;
++    last=i+1;
++    return ERR_OK;
++}
++
++static err_t setup(struct netif *n)
++{
++    n->name[0]='t'; n->name[1]='l';
++    n->mtu=1500;
++    n->output=deliver;
++    return ERR_OK;
++}
++
++static void attach(void *arg)
++{
++    ip4_addr_t ip={HOST}, mask={PP_HTONL(0xfffffffcUL)}, gw={0};
++    struct netif *sta=netif_default;
++    if (!sta || !netif_is_up(sta) || !netif_is_link_up(sta) ||
++        ip4_addr_isany_val(*netif_ip4_addr(sta)) ||
++        ip4_addr_netcmp(&ip,netif_ip4_addr(sta),netif_ip4_netmask(sta))) return;
++    if (!netif_add(&nic,&ip,&mask,&gw,NULL,setup,tcpip_input)) return;
++    netif_set_link_up(&nic);
++    netif_set_up(&nic);
++    if (!ip_napt_enable_netif(&nic,1)) {
++        netif_remove(&nic);
++        return;
++    }
++    up=true;
++}
++
++static void detach(void *arg)
++{
++    ip_napt_enable_netif(&nic,0);
++    netif_remove(&nic);
++    first=last=0;
++    up=false;
++}
++
++void tl_bridge_stop(void)
++{
++    if (up) tcpip_callback_wait(detach,NULL);
++    probe_after=0;
++    usb_local.n=0;
++}
++
++// Guest-only DNS discovery. Reply directly to the exact TL46 datagram,
++// without opening any port on the controller. Swapping IPv4 addresses
++// preserves the header checksum. UDP checksum zero is legal on IPv4.
++static void discovery(void)
++{
++    const ip_addr_t *dns=dns_getserver(0);
++    unsigned i=last;
++    if (i-first>=DEPTH) return;
++    frame_t *f=&rx[i%DEPTH];
++    f->n=tx.n;
++    uint8_t *b=f->data;
++    memcpy(b,tx.data,tx.n);
++    memcpy(b+12,tx.data+16,4); memcpy(b+16,tx.data+12,4);
++    memcpy(b+20,tx.data+22,2); memcpy(b+22,tx.data+20,2);
++    b[26]=b[27]=0;
++    uint8_t *answer=b+28;
++    if (tx.n==72) {
++        memcpy(answer,"OK47",4);
++        answer+=4;
++        time_t now=time(NULL);
++        uint32_t seconds=lwip_htonl(now>=1767225600 && now<=UINT32_MAX ? (uint32_t)now : 0);
++        memcpy(answer+4,&seconds,4);
++        esp_fill_random(answer+8,32);
++    }
++    memset(answer,0,4);
++    if (IP_IS_V4(dns)) memcpy(answer,&ip_2_ip4(dns)->addr,4);
++    last=i+1;
++}
++
++static void submit(void *arg)
++{
++    const uint8_t *b=tx.data;
++    int n=tx.n;
++    struct netif *sta=netif_default;
++    if (!sta || sta==&nic || !netif_is_link_up(sta) || !netif_is_up(sta) ||
++        ip4_addr_isany_val(*netif_ip4_addr(sta)) ||
++        ip4_addr_netcmp(netif_ip4_addr(&nic),netif_ip4_addr(sta),netif_ip4_netmask(sta))) return;
++    if (n<28 || n>1500 || b[0]!=0x45 || (b[2]*256+b[3])!=n ||
++        (b[6]&0x3f) || b[7] || memcmp(b+12,"\x0a\x4d\x2e\x02",4)) return;
++    if (b[9]==17) {
++        if (b[24]*256+b[25]!=n-20) return;
++    } else if (b[9]==6) {
++        if (n<40 || b[32]>>4<5 || (b[32]>>4)*4>n-20) return;
++    } else if (b[9]!=1 || b[20]!=8) return;
++    if (b[16]==0 || b[16]==127 || b[16]>=224 ||
++        !memcmp(b+16,&netif_ip4_addr(sta)->addr,4)) return;
++    if (!memcmp(b+16,"\x0a\x4d\x2e",3) && b[19]<4) {
++        if (b[19]==1 && b[9]==17 && b[22]*256+b[23]==4046 &&
++            ((n==32 && !memcmp(b+28,"TL46",4)) ||
++             (n==72 && !memcmp(b+28,"TL47",4)))) discovery();
++        return;
++    }
++    struct pbuf *p=pbuf_alloc(PBUF_LINK,n,PBUF_RAM);
++    if (!p) return;
++    if (pbuf_take(p,b,n)!=ERR_OK || ip4_input(p,&nic)!=ERR_OK) pbuf_free(p);
++}
++
++extern void usb54_scan(bool);
++extern unsigned usb53_scans,usb53_naks;
++extern bool delta55;
++bool fast55;
++unsigned usb53[7]; // replies, BOT us, publish us, inter-request us, scans, NAKs, deferred
++static int64_t last53,done53;
++static bool timing53;
++static void published53(int sent)
++{
++    if (timing53 && sent==1) {
++        fast55=usb_local.data[6]!=0;
++        last53=esp_timer_get_time();
++        usb53[0]+=usb_local.n==1048 ? 2 : 1;
++        usb53[2]+=(unsigned)(last53-done53);
++    } else last53=0;
++    timing53=false;
++}
++static int publish54(const frame_t *f)
++{
++        for (int j=0;j<f->n;j+=512) {
++            int n=f->n-j;
++            bool quick=f==&usb_local && timing53 && f->data[6]>=2 && f->data[6]<=3;
++            if (!(quick?shell_stream_usb55:shell_stream_to_core)(0x700000+j,f->data+j,n>512?512:n)) return -1;
++        }
++        uint8_t publish=0;
++        return shell_stream_to_core(0x700800+f->n,&publish,1);
++}
++
++static int publish52(const frame_t *f){
++    usb54_scan(f==&usb_local);
++    int sent=publish54(f);
++    usb54_scan(false);
++    return sent;
++}
++bool tl_bridge_poll(void)
++{
++    fast55=false;
++    int64_t now=esp_timer_get_time();
++    // Local USB packets require no Wi-Fi interface.
++    int full=shell_creg_r8(0x7802);
++    if (full<0) {probe_after=now+250000;return false;}
++    if (!up && now>=probe_after && (tcpip_callback_wait(attach,NULL)!=ERR_OK || !up))
++        probe_after=now+1000000;
++    // One frame per direction per poll. Never retry a commit or pop
++    // after transport failure. TCP can recover a lost datagram.
++    unsigned i=first;
++    if (!full && (usb_local.n || (up && i!=last))) {
++        const frame_t *f=usb_local.n?&usb_local:&rx[i%DEPTH];
++        int sent=publish52(f); if(sent<0) return false;
++        full=1;
++        if (f==&usb_local) {published53(sent);usb_local.n=0;} else first=i+1;
++        if (!sent) return false;
++    }
++    int h=shell_creg_r8(0x7801),l=shell_creg_r8(0x7800);
++    if (h<0 || l<0 || h!=shell_creg_r8(0x7801)) return false;
++    int n=h*256+l;
++    if (n>=20 && n<=1500) {
++        tx.n=n;
++        if (!shell_creg_block_read(0x7000,tx.data,n) || !shell_creg_w8(0x7802,1)) return false;
++        if (!memcmp(tx.data,"US51",4)) {
++            if (!usb_local.n) {
++                int64_t start=esp_timer_get_time();
++                unsigned scans=usb53_scans,naks=usb53_naks;
++                usb54_scan(true);
++                delta55=tx.data[6]==3;
++                usb_local.n=usb_drive_request(tx.data,n,usb_local.data);
++                delta55=false;
++                usb54_scan(false);
++                done53=esp_timer_get_time();
++                timing53=usb_local.n==536 || usb_local.n==1048;
++                if (timing53) {
++                    usb53[1]+=(unsigned)(done53-start);
++                    if (last53) usb53[3]+=(unsigned)(start-last53);
++                    usb53[4]+=usb53_scans-scans;
++                    usb53[5]+=usb53_naks-naks;
++                    if (full)usb53[6]++;
++                }
++                last53=0;
++            }
++            if (!full && usb_local.n) {
++                int sent=publish52(&usb_local);published53(sent);
++                usb_local.n=0;
++                if (sent!=1) return false;
++            }
++        } else if(up) tcpip_callback_wait(submit,NULL);
++    }
++    return true;
++}
+diff --git a/main/tl_bridge.h b/main/tl_bridge.h
+new file mode 100644
+index 0000000..b0c7303
+--- /dev/null
++++ b/main/tl_bridge.h
+@@ -0,0 +1,5 @@
++#pragma once
++#include <stdbool.h>
++extern bool fast55;
++bool tl_bridge_poll(void);
++void tl_bridge_stop(void);
+diff --git a/main/tx.inc b/main/tx.inc
+new file mode 100644
+index 0000000..c036653
+--- /dev/null
++++ b/main/tx.inc
+@@ -0,0 +1,26 @@
++// Sole writer of the FPGA USB TX buffer. Forget partial and non-READ wrappers.
++extern unsigned usb53_scans;
++unsigned tx55_count,tx55_scans,tx55_bytes;
++bool delta55;
++static bool valid55;
++static uint8_t prev55[31];
++static bool fill55(int kind,const uint8_t *p,int n)
++{
++    bool read=kind==X_OUT && n==31 && !memcmp(p,"USBC",4) && p[15]==0x28;
++    bool diff=read && valid55 && delta55;
++    valid55=false;
++    if(!read)return shell_creg_write(R_TXBUF,p,n);
++    unsigned start=usb53_scans;
++    for(int i=0;i<n;){
++        if(diff && prev55[i]==p[i]){i++;continue;}
++        int j=i++;
++        while(i<n && (!diff || prev55[i]!=p[i]))i++;
++        if(!shell_creg_write(R_TXBUF+j,p+j,i-j))return false;
++        tx55_bytes+=i-j;
++    }
++    tx55_scans+=usb53_scans-start;
++    tx55_count++;
++    memcpy(prev55,p,31);
++    valid55=true;
++    return true;
++}
+diff --git a/main/usb.c b/main/usb.c
+index 27943a2..7b5e465 100644
+--- a/main/usb.c
++++ b/main/usb.c
+@@ -174,9 +174,11 @@ static uint8_t ctrl_bits(bool reset)
+ 
+ /* One transaction to s_cur_addr. Retries NAK until 'ms' runs out, and a
+  * timeout/CRC error up to twice (USB three strikes). Returns the result code. */
+-static int xact(int kind, bool tog, int ep, const uint8_t *out, int outlen, uint8_t *in, int *inlen, int ms)
++#include "tx.inc"
++unsigned usb53_naks;
++static int transfer52(bool bulk, int kind, bool tog, int ep, const uint8_t *out, int outlen, uint8_t *in, int *inlen, int ms)
+ {
+-    if (out && outlen && !shell_creg_write(R_TXBUF, out, outlen)) return -1;
++    if (out && outlen && !fill55(kind,out,outlen)) return -1;
+     uint8_t hdr[3] = {s_cur_addr, (uint8_t)ep, (uint8_t)outlen};
+     if (!shell_creg_write(R_DEV, hdr, 3)) return -1;
+     int64_t t0 = esp_timer_get_time();
+@@ -193,7 +195,7 @@ static int xact(int kind, bool tog, int ep, const uint8_t *out, int outlen, uint
+             return -1;
+         }
+         r &= 0xF;
+-        if (r == RC_NAK && esp_timer_get_time() - t0 < ms * 1000LL) continue;
++        if (r == RC_NAK && esp_timer_get_time() - t0 < ms * 1000LL) { usb53_naks++;continue; }
+         if ((r == RC_TIMEOUT || r == RC_CRC) && strikes < 2) {
+             strikes++;
+             s.retries++;
+@@ -203,13 +205,19 @@ static int xact(int kind, bool tog, int ep, const uint8_t *out, int outlen, uint
+             int n = shell_creg_r8(R_RXLEN);
+             if (n < 0 || n > 64) return -1;
+             *inlen = n;
+-            if (n && !shell_creg_read(R_RXBUF, in, n)) return -1;
++            if (n && !(bulk ? shell_creg_block_read(R_RXBUF, in, n) : shell_creg_read(R_RXBUF, in, n))) return -1;
+         }
+         return r;
+     }
+ }
+ 
+ /* Control transfer to s_cur_addr. Returns the IN length (>= 0) or -1. */
++static int xact(int kind, bool tog, int ep, const uint8_t *out, int outlen, uint8_t *in, int *inlen, int ms)
++{
++    int r=transfer52(false,kind,tog,ep,out,outlen,in,inlen,ms);
++    if(r!=RC_OK && outlen)valid55=false;
++    return r;
++}
+ static int control(uint8_t rt, uint8_t req, uint16_t val, uint16_t idx, uint16_t len, uint8_t *data)
+ {
+     uint8_t setup[8] = {rt, req, val, val >> 8, idx, idx >> 8, len, len >> 8};
+@@ -736,6 +744,8 @@ static void summary(void)
+     if (!shown) snprintf(o, n, "%s", s_dev[0].used && s_dev[0].hub ? "hub, no input device" : "no input device");
+ }
+ 
++#include "bulk.inc"
++#include "drive.inc"
+ /* ------------------------------------------------------------------ enumeration */
+ static int new_addr(void)
+ {
+@@ -804,6 +814,10 @@ static bool enumerate(int devi, int port)
+         snprintf(u->what, sizeof u->what, "hub %04X:%04X", u->vid, u->pid);
+         return true;
+     }
++    if (drive_config(devi,d,n)) {
++        snprintf(u->what,sizeof u->what,"USB storage (read only)");
++        return true;
++    }
+     /* walk interfaces; collect candidates */
+     struct { int iface, kind, ep, ivl, mps, hidlen; } c[8];
+     int nc = 0, cur_if = -1, cur_kind = 0, cur_hidlen = 0, cur_proto = 0;
+@@ -897,6 +911,8 @@ static bool enumerate(int devi, int port)
+ 
+ static void forget(int devi)
+ {
++    valid55=false;
++    drive_remove(devi);
+     if (!s_dev[devi].used) return;
+     slots_release(devi);
+     iss_drop_dev(devi);
+@@ -921,6 +937,9 @@ static void reseat(void)
+ 
+ static void reset_all(void)
+ {
++    pending58=-1;
++    valid55=false;
++    drive_remove(-1);
+     for (int i = 0; i < MAX_DEV; i++) s_dev[i].used = false;
+     for (int i = 0; i < 4; i++) s_slot_dev[i] = -1;
+     memset(s_iss, 0, sizeof s_iss);
+@@ -1016,6 +1035,7 @@ static void hub_scan(int first, int last)
+         int di = port_dev(p);
+         bool conn = status & 1;
+         if (!conn || (change & 1)) {
++            if(pending58==p)pending58=-1;
+             if (change & 1) { /* unplugged and maybe plugged again between scans: a new device */
+                 s_port_tries[p] = 0;
+                 s_port_unsup[p] = false;
+diff --git a/main/usb.h b/main/usb.h
+index f10be40..475e070 100644
+--- a/main/usb.h
++++ b/main/usb.h
+@@ -121,3 +121,5 @@ static inline int usb_press_n(const uint8_t pr[6], int bit)
+     int l = (pr[bit / 8] >> (bit % 8)) & 1;
+     return c > l ? c : l;
+ }
++
++int usb_drive_request(const uint8_t *,int,uint8_t *);
+diff --git a/main/web.c b/main/web.c
+index a95244b..f6519de 100644
+--- a/main/web.c
++++ b/main/web.c
+@@ -1,3 +1,4 @@
++#include "lease.h"
+ /* HTTP UI + JSON API.
+  *   GET  /                      page (web/index.html, embedded)
+  *   GET  /api/state             wifi, storage, flash record, FPGA status
+@@ -511,6 +512,7 @@ static esp_err_t h_play(httpd_req_t *req)
+     if (id < 0 || id > CORE_ID_MAX || !storage_header(id, &h)) return send_result(req, false, "no such core", -1);
+     if (!(rom[0] >= '0' && rom[0] <= '1' && rom[1] == ':' && rom[2] == '/' && rom[3]))
+         return send_result(req, false, "rom must be a card path (0:/ROMS/...)", id);
++    lease_web_end();
+     bool ok = menu_play(id, rom, -1, msg, sizeof msg);
+     printf("web: play %s in core %d: %s\n", rom, id, msg);
+     return send_result(req, ok, msg, id);
+@@ -1422,6 +1424,7 @@ static esp_err_t h_firmware(httpd_req_t *req)
+ /* All routes pass this boundary before a handler reads a body or touches
+  * storage/JTAG. Fixed Host allowlist also rejects arbitrary DNS names
+  * rebound to the device. HTTP is still for a trusted LAN only. */
++#include "web_recovery.inc"
+ static esp_err_t h_guarded(httpd_req_t *req)
+ {
+     char host[80], origin[96], site[32], token[8], ip[16] = "";
+@@ -1445,10 +1448,20 @@ static esp_err_t h_guarded(httpd_req_t *req)
+     }
+     httpd_resp_set_hdr(req, "X-Frame-Options", "DENY");
+     const httpd_uri_t *route = req->user_ctx;
++    if(route->handler==recovery_page ||
++       (route->handler==h_index && silent_offer((unsigned)(esp_timer_get_time()/1000))))
++        return recovery_page(req);
+     bool diagnostic = route->handler == h_diagnostics;
++    if (!lease_web_begin()) {
++        httpd_resp_set_status(req,"409 Conflict");
++        httpd_resp_set_hdr(req,"Connection","close");
++        send_json(req,"{\"ok\":false,\"msg\":\"Exit Linux on the device first\"}");
++        return ESP_FAIL;
++    }
+     if (!diagnostic) trace_begin(req->uri);
+     httpd_sess_set_send_override(req->handle, httpd_req_to_sockfd(req), trace_send);
+     esp_err_t result = route->handler(req);
++    lease_web_end();
+     if (!diagnostic) trace_finish(result);
+     return result;
+ }
+@@ -1476,7 +1489,7 @@ void web_start(void)
+     httpd_handle_t server = NULL;
+     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+     cfg.stack_size = 8192;
+-    cfg.max_uri_handlers = 36;
++    cfg.max_uri_handlers = 42;
+     cfg.uri_match_fn = httpd_uri_match_wildcard;
+     cfg.recv_wait_timeout = 15;
+     cfg.send_wait_timeout = 15;
+@@ -1485,6 +1498,9 @@ void web_start(void)
+         return;
+     }
+     static const httpd_uri_t uris[] = {
++        {.uri="/linux-check",.method=HTTP_GET,.handler=manual_page},
++        {.uri="/linux-check",.method=HTTP_POST,.handler=manual_page},
++        {.uri="/api/linux-recovery",.method=HTTP_POST,.handler=recovery_page},
+         {.uri = "/", .method = HTTP_GET, .handler = h_index},
+         {.uri = "/appearance.js", .method = HTTP_GET, .handler = h_appearance},
+         {.uri = "/api/hostname", .method = HTTP_POST, .handler = h_hostname},
+diff --git a/main/web_recovery.inc b/main/web_recovery.inc
+new file mode 100644
+index 0000000..1350b20
+--- /dev/null
++++ b/main/web_recovery.inc
+@@ -0,0 +1,89 @@
++// Registered through h_guarded, with the normal host, origin and write checks.
++static esp_err_t recovery_page(httpd_req_t *req)
++{
++    static unsigned window,issued;
++    static char challenge[33];
++    unsigned now=(unsigned)(esp_timer_get_time()/1000),n=silent_offer(now);
++    httpd_resp_set_hdr(req,"Cache-Control","no-store");
++    if(!n)return httpd_resp_send_err(req,HTTPD_403_FORBIDDEN,"Recovery unavailable");
++    if(req->method==HTTP_GET){
++        httpd_resp_set_type(req,"text/html");
++        return httpd_resp_sendstr(req,
++        "<!doctype html><meta charset=utf-8><title>Linux recovery</title>"
++        "<h2>Linux is not responding</h2><button id=w>Review recovery options</button>"
++        "<section hidden id=s><p>Forcing the menu to load can lose files or damage Linux storage. "
++        "Linux storage will require a check.</p><button id=f>Force exit and load menu</button></section>"
++        "<p id=m></p><script>let key;async function post(body){let r=await fetch('/api/linux-recovery',"
++        "{method:'POST',headers:{'X-TangLoader':'1'},body});if(!r.ok)throw Error();return r.text()}"
++        "w.onclick=async()=>{w.disabled=true;try{key=await post('warn');s.hidden=false}"
++        "catch{m.textContent='Unavailable. Reload to check again.'}};"
++        "f.onclick=async()=>{f.disabled=true;try{m.textContent=await post(key)}"
++        "catch{m.textContent='Outcome unconfirmed. Check the unit before continuing.'}}</script>");
++    }
++    char body[33]={0};
++    if(req->content_len!=4 && req->content_len!=32)
++        return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"Invalid action");
++    for(size_t i=0;i<req->content_len;){
++        int k=httpd_req_recv(req,body+i,req->content_len-i);
++        if(k<=0)return ESP_FAIL;
++        i+=k;
++    }
++    httpd_resp_set_type(req,"text/plain");
++    if(req->content_len==4 && !memcmp(body,"warn",4)){
++        for(int i=0;i<4;i++)snprintf(challenge+8*i,9,"%08lx",(unsigned long)esp_random());
++        window=n;issued=now;
++        return httpd_resp_sendstr(req,challenge);
++    }
++    bool ok=window==n && now-issued<30000 && !memcmp(body,challenge,32);
++    window=0;
++    char msg[96];
++    if(!ok || !ops_silent_menu(n,msg,sizeof msg))
++        return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"Recovery not confirmed");
++    return httpd_resp_sendstr(req,"Menu restored. Linux storage needs a check.");
++}
++
++// Unlike forced recovery, this route is behind ordinary web admission.
++// It cannot load a core or access a card. It can only schedule a new check.
++static esp_err_t manual_page(httpd_req_t *req)
++{
++    static uint8_t tag[16];
++    static unsigned issued;
++    static char key[33];
++    unsigned now=(unsigned)(esp_timer_get_time()/1000);
++    bool confirm=req->method==HTTP_POST;
++    httpd_resp_set_hdr(req,"Cache-Control","no-store");
++    if(confirm){
++        char body[32];
++        if(!key[0] || now-issued>=30000 || req->content_len!=32)
++            return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"Confirmation expired");
++        for(size_t i=0;i<32;){
++            int k=httpd_req_recv(req,body+i,32-i);
++            if(k<=0)return ESP_FAIL;
++            i+=k;
++        }
++        bool match=!memcmp(key,body,32);
++        key[0]=0;
++        if(!match)return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"Confirmation expired");
++    }
++    char msg[96];
++    int code=-1;
++    if(!ops_session_begin(msg,sizeof msg))
++        return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"Loader busy");
++    bool ok=lease_manual(tag,confirm,&code);
++    ops_session_end();
++    if(!ok)return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"No matching interrupted or failed check");
++    if(confirm)return httpd_resp_sendstr(req,"Check scheduled before the next writable Linux launch.");
++    for(int i=0;i<4;i++)snprintf(key+8*i,9,"%08lx",(unsigned long)esp_random());
++    issued=now;
++    char page[768],status[64];
++    if(code==255)snprintf(status,sizeof status,"No final result");
++    else snprintf(status,sizeof status,"Last reported code %d",code);
++    snprintf(page,sizeof page,"<!doctype html><meta charset=utf-8><title>Linux check</title>"
++        "<h2>Linux storage needs a check</h2><p>%s. Checking again can repair files on disk.</p>"
++        "<button id=b>Check again on next Linux launch</button><p id=m></p>"
++        "<script>b.onclick=async()=>{b.disabled=true;try{const r=await fetch('/linux-check',"
++        "{method:'POST',headers:{'X-TangLoader':'1'},body:'%s'});m.textContent=await r.text()}"
++        "catch{m.textContent='Outcome unknown. Reload to check.'}}</script>",status,key);
++    httpd_resp_set_type(req,"text/html");
++    return httpd_resp_sendstr(req,page);
++}
+diff --git a/sdkconfig.defaults b/sdkconfig.defaults
+index 0395673..1f512b0 100644
+--- a/sdkconfig.defaults
++++ b/sdkconfig.defaults
+@@ -14,3 +14,7 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
+ 
+ # Firmware updates over Wi-Fi: a new image that does not come up is rolled back.
+ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
++
++CONFIG_LWIP_IP_FORWARD=y
++CONFIG_LWIP_IPV4_NAPT=y
++CONFIG_LWIP_IPV4_NAPT_PORTMAP=n

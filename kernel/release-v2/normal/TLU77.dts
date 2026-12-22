@@ -1,0 +1,111 @@
+/dts-v1/;
+
+/ {
+	#address-cells = <0x01>;
+	#size-cells = <0x01>;
+
+	chosen {
+		linux,initrd-end = <0x403dd5e4>;
+		linux,initrd-start = "@=", "";
+		bootargs = "earlycon=liteuart,0xf0001000 console=liteuart0 bdev_allow_write_mounted=0";
+	};
+
+	cpus {
+		#address-cells = <0x01>;
+		#size-cells = <0x00>;
+		timebase-frequency = <0x2dc6c00>;
+
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "riscv";
+			riscv,isa = "rv32ima_zicsr_zifencei";
+			mmu-type = "riscv,sv32";
+			reg = <0x00>;
+			clock-frequency = <0x2dc6c00>;
+			status = "okay";
+			d-cache-size = <0x1000>;
+			d-cache-sets = <0x01>;
+			d-cache-block-size = <0x40>;
+			i-cache-size = <0x1000>;
+			i-cache-sets = <0x01>;
+			i-cache-block-size = <0x40>;
+			d-tlb-size = <0x04>;
+			d-tlb-sets = <0x04>;
+			i-tlb-size = <0x04>;
+			i-tlb-sets = <0x04>;
+
+			interrupt-controller {
+				#interrupt-cells = <0x01>;
+				interrupt-controller;
+				compatible = "riscv,cpu-intc";
+				phandle = <0x02>;
+			};
+		};
+	};
+
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0x40000000 0x800000>;
+	};
+
+	reserved-memory {
+		#address-cells = <0x01>;
+		#size-cells = <0x01>;
+		ranges;
+
+		opensbi@407c0000 {
+			reg = <0x407c0000 0x20000>;
+		};
+	};
+
+	clocks {
+
+		litex_sys_clk {
+			#clock-cells = <0x00>;
+			compatible = "fixed-clock";
+			clock-frequency = <0x2dc6c00>;
+		};
+	};
+
+	soc {
+		#address-cells = <0x01>;
+		#size-cells = <0x01>;
+		compatible = "simple-bus";
+		interrupt-parent = <0x01>;
+		ranges;
+
+		card@f0008000 {
+			compatible = "tangloader,card-ro";
+			interrupts = <0x03>;
+			reg = <0xf0008000 0x400>;
+		};
+
+		soc_controller@f0000000 {
+			compatible = "litex,soc-controller";
+			reg = <0xf0000000 0x0c>;
+			status = "okay";
+		};
+
+		interrupt-controller@f0c00000 {
+			compatible = "sifive,fu540-c000-plic", "sifive,plic-1.0.0";
+			reg = <0xf0c00000 0x400000>;
+			#address-cells = <0x00>;
+			#interrupt-cells = <0x01>;
+			interrupt-controller;
+			interrupts-extended = <0x02 0x0b 0x02 0x09>;
+			riscv,ndev = <0x20>;
+			phandle = <0x01>;
+		};
+
+		serial@f0001000 {
+			compatible = "litex,liteuart";
+			reg = <0xf0001000 0x100>;
+			interrupts = <0x01>;
+			status = "okay";
+		};
+	};
+
+	aliases {
+		serial0 = "/soc/serial@f0001000";
+	};
+};

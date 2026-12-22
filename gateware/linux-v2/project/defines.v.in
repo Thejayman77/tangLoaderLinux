@@ -1,0 +1,7 @@
+`define TL_FONT_HEX "@TREE@/tangLoader/fabric/osd/font8x16.hex"
+`define STREAM 1
+`define TL_BOOT_SHA 1
+`define TL_FAST_READ 1
+`define GW_USB_STORAGE 1
+
+`define TL_COLOR 1

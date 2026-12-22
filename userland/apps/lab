@@ -1,0 +1,3 @@
+#!/usr/tl59/sh
+export LIL_LUA=/usr/tl59/lil/examples
+exec /usr/tl59/lua -i "$LIL_LUA/start.lua"

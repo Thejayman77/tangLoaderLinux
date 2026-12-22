@@ -1,0 +1,32 @@
+#!/usr/tl59/sh
+# Foreground only. The Mac relay and both SSH peers are pinned at install.
+set -eu
+umask 077
+export PATH=/usr/tl59:/sbin:/bin:/usr/bin
+dir=/usr/tl59/lil/pair
+export HOME="$dir"
+read -r mac < "$dir/mac"
+tmp=$(mktemp -d /dev/.lil-ssh.XXXXXX)
+pid=
+cleanup() {
+    trap - EXIT INT TERM HUP
+    if [ -n "$pid" ]; then
+        kill "$pid" 2>/dev/null || :
+        wait "$pid" 2>/dev/null || :
+    fi
+    rm -f "$tmp/authorized_keys" "$tmp/pid"
+    rmdir "$tmp"
+    echo 'SSH stopped.'
+}
+trap cleanup EXIT
+trap 'exit 0' INT TERM HUP
+cp "$dir/login.pub" "$tmp/authorized_keys"
+ifconfig lo 127.0.0.1 up
+dropbear -F -s -I 900 -p 127.0.0.1:2223 -r "$dir/host" -P "$tmp/pid" -D "$tmp" &
+pid=$!
+sleep 1
+kill -0 "$pid"
+echo "Connecting to $mac. Ctrl+C here stops SSH."
+ssh -N -T -K 30 -o BatchMode=yes -o StrictHostKeyChecking=yes \
+    -o ExitOnForwardFailure=yes -i "$dir/client" -p 2230 \
+    -R 127.0.0.1:2226:127.0.0.1:2223 "lil@$mac"

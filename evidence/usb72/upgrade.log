@@ -1,0 +1,7 @@
+linux-usb69u1 (1256769638, 8595) OK
+{'ok': True, 'id': -1, 'msg': 'firmware written to ota_1 (1445424 bytes, 11.0 s): restarting'}
+linux-usb71u1 (1256769638, 8595) OK
+{'ok': True, 'id': 14, 'msg': "stored 'Linux SD' as core 14"}
+linux-usb71u1 (2830819288, 18581) OK
+linux-usb71u1 (2830819288, 18581) OK
+{'ok': True, 'id': 14, 'msg': '0:/ROMS/ARCADE/TLU71.TLX: 4008 KB streamed (+0 KB system ROMs) in 6125 ms; core accepted it (status 0x0001)'}

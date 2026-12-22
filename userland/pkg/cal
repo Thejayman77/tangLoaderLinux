@@ -1,0 +1,26 @@
+#!/usr/tl59/lua
+local now = os.date("*t")
+local m, y = now.month, now.year
+if #arg > 0 then
+    m, y = math.tointeger(arg[1]), math.tointeger(arg[2] or "")
+    if #arg ~= 2 or not m or not y or m < 1 or m > 12 or y < 1 or y > 9999 then
+        io.stderr:write("Usage: cal [month year]\n")
+        os.exit(1)
+    end
+end
+local names = {"January","February","March","April","May","June","July","August",
+               "September","October","November","December"}
+local leap = y % 4 == 0 and (y % 100 ~= 0 or y % 400 == 0)
+local days = {31,leap and 29 or 28,31,30,31,30,31,31,30,31,30,31}
+local prev = y - 1
+local offset = 1 + prev + prev//4 - prev//100 + prev//400
+for i = 1, m-1 do offset = offset + days[i] end
+offset = offset % 7
+local title = names[m] .. " " .. y
+print(string.rep(" ", (20-#title)//2) .. title)
+print("Su Mo Tu We Th Fr Sa")
+io.write(string.rep("   ", offset))
+for day = 1, days[m] do
+    local last = (offset+day)%7 == 0 or day == days[m]
+    io.write(string.format("%2d",day), last and "\n" or " ")
+end

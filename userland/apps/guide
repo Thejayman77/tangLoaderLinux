@@ -1,0 +1,6 @@
+echo '  fm                 Tang Files. Tab changes panes, m mounts USB, q quits.'
+echo '  lua my.lua         Run a script. Type lua for a prompt. Ctrl+D exits.'
+echo '  lab                Lua examples. Try hello(), mandel() or guess().'
+echo '  ssh user@host      Connect to an SSH server.'
+echo '  ssh-start          Allow the paired Mac to log in as root. Ctrl+C stops it.'
+echo '  scp file user@host:/path/   Copy via SSH. From a Mac use scp -O for this board.'
